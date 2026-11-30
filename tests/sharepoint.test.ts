@@ -303,6 +303,62 @@ describe('SharePointClient browser-download path', () => {
     expect(String(fetchImpl.mock.calls[0][0])).toContain('/_api/v2.1/shares/');
   });
 
+  // Live 2026-11-30: on a SharePoint host the browser holds no session for (a
+  // region host like `{tenant}ind-my`), `?download=1` answers with the
+  // federated sign-in interstitial instead of the file, and chrome.downloads
+  // saves THAT. It must never be handed back as the file.
+  const INTERSTITIAL =
+    '<html><head><title>Working...</title></head><body><form method="POST" name="hiddenform" ' +
+    'action="https://contoso-my.sharepoint.com/_forms/default.aspx"><input type="hidden" name="ear_jwe" value="x"/>' +
+    '</form></body></html>';
+
+  it('falls back to the bearer path when the browser saved the sign-in interstitial, not the file', async () => {
+    const saved = savedFile([...Buffer.from(INTERSTITIAL)], 'text/html');
+    const fetchImpl = twoStep(driveItem(), bytesResponse([0x89, 0x50, 0x4e, 0x47]));
+    const out = await clientWithBrowser(async () => saved, fetchImpl).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+    expect(out.data).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    expect(String(fetchImpl.mock.calls[0][0])).toContain('/_api/v2.1/shares/');
+    expect(existsSync(saved.path)).toBe(false);
+  });
+
+  it('recognises the interstitial even when the browser reports no mime type', async () => {
+    const saved = savedFile([...Buffer.from(INTERSTITIAL)]);
+    const fetchImpl = twoStep(driveItem(), bytesResponse([1]));
+    const out = await clientWithBrowser(async () => saved, fetchImpl).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+    expect(out.data).toEqual(Buffer.from([1]));
+  });
+
+  // Live 2026-11-30: a file the user cannot open by its direct url answers with
+  // SharePoint's access-denied page — script-first, no <html> up front.
+  const ACCESS_DENIED =
+    '<script type="text/javascript">\r\n\tvar g_requestAccessContext = {"listItemId":1};</script>' +
+    '<div id="AccessDenied">You need permission</div>';
+
+  it('falls back to the bearer path when the browser saved an access-denied page, not the file', async () => {
+    const saved = savedFile([...Buffer.from(ACCESS_DENIED)], 'text/html');
+    const fetchImpl = twoStep(driveItem(), bytesResponse([2]));
+    const out = await clientWithBrowser(async () => saved, fetchImpl).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+    expect(out.data).toEqual(Buffer.from([2]));
+  });
+
+  const HTML_URL = OBJECT_URL.replace(/report\.pdf$/, 'notes.html');
+
+  it('still returns a genuinely shared HTML file as the file', async () => {
+    const page = '<html><head><title>Release notes</title></head><body><p>hi</p></body></html>';
+    const saved = savedFile([...Buffer.from(page)], 'text/html');
+    const fetchImpl = vi.fn(async () => bytesResponse([0]));
+    const out = await clientWithBrowser(async () => saved, fetchImpl).downloadFile(HTML_URL, 25 * 1024 * 1024);
+    expect(out.data.toString()).toBe(page);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('treats a shared .html file that is really the sign-in interstitial as not the file', async () => {
+    const saved = savedFile([...Buffer.from(INTERSTITIAL)], 'text/html');
+    const fetchImpl = twoStep(driveItem(), bytesResponse([3]));
+    const out = await clientWithBrowser(async () => saved, fetchImpl).downloadFile(HTML_URL, 25 * 1024 * 1024);
+    expect(out.data).toEqual(Buffer.from([3]));
+  });
+
   it('falls back to the bearer path when the browser download throws', async () => {
     const fetchImpl = twoStep(driveItem(), bytesResponse([8]));
     const out = await clientWithBrowser(async () => {
