@@ -62,6 +62,11 @@ env:
     help: >-
       Set to 'false' to stop caching the captured token between runs. Defaults
       to true.
+  - name: TEAMS_OPEN_SIGNIN_TAB
+    required: false
+    help: >-
+      Set to 'false' to never open a shared file's link in a browser tab when
+      the browser has no session on its SharePoint host. Defaults to true.
   - name: TEAMS_TOKEN_FILE
     required: false
     help: >-

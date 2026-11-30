@@ -33,6 +33,7 @@ import { createSharePointTokenCache, type SharePointTokenCache } from './sharepo
 import { knownSharePointHosts } from './bridge-scope.js';
 import { PACKAGE_NAME } from './version.js';
 import type { BrowserDownloadResult } from './sharepoint-auth.js';
+import { browserOpener, type OpenInBrowser } from './browser-open.js';
 
 /**
  * Capture a SharePoint token for `host` lazily.
@@ -63,6 +64,11 @@ const REQUEST_TIMEOUT_MS = 60_000;
 
 /** Sentinel: the browser `download` capability is declared but not yet granted in the bridge. */
 const GRANT_NEEDED = Symbol('download-grant-needed');
+
+/** Sentinel: the browser download got SharePoint's sign-in page — no browser session on that host yet. */
+const SIGN_IN = Symbol('sign-in-page');
+
+type Downloaded = { mimeType: string; data: Buffer; size: number };
 
 /**
  * Whether a browser-download failure is specifically the `download` capability
@@ -148,6 +154,19 @@ export interface SharePointClientOptions {
    * the bearer-token path.
    */
   browserDownload?: (objectUrl: string) => Promise<BrowserDownloadResult | null>;
+  /**
+   * Opens a file's link in a browser tab when the browser download hits the
+   * sign-in page, so the browser signs in to that host. Default:
+   * {@link browserOpener} (`null` — never open — with
+   * `TEAMS_OPEN_SIGNIN_TAB=false`). Injected for tests.
+   */
+  openInBrowser?: OpenInBrowser | null;
+  /** How often to retry the browser download after opening a sign-in tab. Default 2s. */
+  signInPollMs?: number;
+  /** How long to keep retrying after opening a sign-in tab. Default 30s. */
+  signInTimeoutMs?: number;
+  /** Injected for tests. */
+  sleep?: (ms: number) => Promise<void>;
   fetchImpl?: typeof fetch;
 }
 
@@ -156,6 +175,17 @@ export class SharePointClient {
   readonly #capture: (hosts: string[]) => Promise<string>;
   readonly #knownHosts: () => string[];
   readonly #browserDownload: (objectUrl: string) => Promise<BrowserDownloadResult | null>;
+  readonly #openInBrowser: OpenInBrowser | null;
+  readonly #signInPollMs: number;
+  readonly #signInTimeoutMs: number;
+  readonly #sleep: (ms: number) => Promise<void>;
+  /**
+   * Per SharePoint host, the one sign-in tab this process opened for it: it
+   * settles `true` once the browser has a session there, `false` if it never
+   * did. Kept for the life of the process, so a host gets at most one tab — a
+   * second would not bring a session the first did not.
+   */
+  readonly #signIns = new Map<string, Promise<boolean>>();
   readonly #fetchImpl: typeof fetch;
   readonly #cache: SharePointTokenCache | null;
   /**
@@ -173,6 +203,10 @@ export class SharePointClient {
     this.#capture = opts.captureToken ?? captureSharePointTokenLazily;
     this.#knownHosts = opts.knownHosts ?? (() => knownSharePointHosts(this.#env));
     this.#browserDownload = opts.browserDownload ?? ((objectUrl) => downloadViaBrowserLazily(objectUrl, this.#env));
+    this.#openInBrowser = opts.openInBrowser !== undefined ? opts.openInBrowser : browserOpener({ env: this.#env });
+    this.#signInPollMs = opts.signInPollMs ?? 2_000;
+    this.#signInTimeoutMs = opts.signInTimeoutMs ?? 30_000;
+    this.#sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     // A receiver-safe wrapper, never the bare global: older undici throws
     // `Illegal invocation` when `fetch` is called with a non-global receiver.
     this.#fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
@@ -244,10 +278,72 @@ export class SharePointClient {
    * URL) — either sentinel sends the caller to the bearer path. Throws only for
    * an oversize file: a terminal, actionable outcome.
    */
-  async #downloadViaBrowser(
+  async #downloadViaBrowser(objectUrl: string, maxBytes: number): Promise<Downloaded | typeof GRANT_NEEDED | null> {
+    const first = await this.#browserAttempt(objectUrl, maxBytes);
+    return first === SIGN_IN ? this.#afterSignInPage(objectUrl, maxBytes) : first;
+  }
+
+  /**
+   * The browser download got SharePoint's sign-in page: the browser has no
+   * session on that host yet. Open the file's link in a browser tab — loading a
+   * page there runs the (normally silent) sign-on and sets the host's cookies —
+   * then retry the download until it gets past the sign-in page or the wait
+   * runs out. The tab is left open. Returns the file, or `null` to send the
+   * caller to the bearer path; an access-denied or oversize outcome on a retry
+   * throws, as on the first try.
+   *
+   * At most ONE tab per host per process (see {@link #signIns}): concurrent
+   * downloads on the host wait for that tab and then try once more, and later
+   * ones never open another.
+   */
+  async #afterSignInPage(objectUrl: string, maxBytes: number): Promise<Downloaded | null> {
+    const host = hostOf(objectUrl);
+    const pending = this.#signIns.get(host);
+    if (pending !== undefined) {
+      if (!(await pending)) return null;
+      const again = await this.#browserAttempt(objectUrl, maxBytes);
+      return again === SIGN_IN || again === GRANT_NEEDED ? null : again;
+    }
+    if (this.#openInBrowser === null) return null;
+
+    let settle: (signedIn: boolean) => void = () => {};
+    this.#signIns.set(host, new Promise<boolean>((resolve) => (settle = resolve)));
+    let signedIn = false;
+    try {
+      if (!(await this.#openInBrowser(objectUrl))) return null;
+      const tries = Math.max(1, Math.ceil(this.#signInTimeoutMs / this.#signInPollMs));
+      for (let i = 0; i < tries; i++) {
+        await this.#sleep(this.#signInPollMs);
+        let r: Downloaded | typeof SIGN_IN | typeof GRANT_NEEDED | null;
+        try {
+          r = await this.#browserAttempt(objectUrl, maxBytes);
+        } catch (err) {
+          // Access denied or oversize: either way the browser got past sign-in.
+          signedIn = true;
+          throw err;
+        }
+        if (r === SIGN_IN) continue;
+        signedIn = r !== null && r !== GRANT_NEEDED;
+        return r === GRANT_NEEDED ? null : r;
+      }
+      return null;
+    } finally {
+      settle(signedIn);
+    }
+  }
+
+  /**
+   * One browser-download attempt. Returns the bytes, {@link SIGN_IN} when
+   * SharePoint served its sign-in page instead, {@link GRANT_NEEDED} when the
+   * `download` capability has not been approved in the bridge yet, or `null`
+   * when it is unavailable for any other reason (hosted install, Safari, a bad
+   * URL, some other page in place of the file). Throws for an oversize file or
+   * an access-denied page: terminal, actionable outcomes.
+   */
+  async #browserAttempt(
     objectUrl: string,
     maxBytes: number,
-  ): Promise<{ mimeType: string; data: Buffer; size: number } | typeof GRANT_NEEDED | null> {
+  ): Promise<Downloaded | typeof SIGN_IN | typeof GRANT_NEEDED | null> {
     let meta: BrowserDownloadResult | null;
     try {
       meta = await this.#browserDownload(objectUrl);
@@ -289,9 +385,11 @@ export class SharePointClient {
         hint: 'Open its link to request access from whoever shared it, then retry.',
       });
     }
-    // A sign-in page (no browser session on that host) or any other page: let
-    // the bearer path (one token serves every host) try, and degrade to
-    // metadata + link cleanly if it cannot.
+    // A sign-in page: no browser session on that host yet — the caller opens a
+    // tab there and retries (see #afterSignInPage).
+    if (page === 'sign-in') return SIGN_IN;
+    // Any other page: let the bearer path (one token serves every host) try,
+    // and degrade to metadata + link cleanly if it cannot.
     if (page !== null) return null;
 
     // `bytes: 0` means the browser could not report the size, so the cap was not

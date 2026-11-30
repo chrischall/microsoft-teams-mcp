@@ -19,7 +19,9 @@ function jwt(secondsFromNow = 3000): string {
  * defaults on and resolves to the developer's real `~/.microsoft-teams-mcp`.
  */
 function env(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
-  return { TEAMS_TOKEN_CACHE: 'false', ...overrides };
+  // TEAMS_OPEN_SIGNIN_TAB off: no test may open a real browser tab. The
+  // sign-in-tab suite injects its own opener.
+  return { TEAMS_TOKEN_CACHE: 'false', TEAMS_OPEN_SIGNIN_TAB: 'false', ...overrides };
 }
 
 type FetchMock = ReturnType<typeof vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>>;
@@ -432,6 +434,124 @@ describe('SharePointClient browser-download path', () => {
     const saved = savedFile([1, 2, 3, 4, 5]);
     const unknownSize = { ...saved, bytes: 0 };
     await expect(clientWithBrowser(async () => unknownSize).downloadFile(OBJECT_URL, 3)).rejects.toThrow(/larger than/);
+  });
+
+  describe('opening a sign-in tab', () => {
+    const PNG = [0x89, 0x50, 0x4e, 0x47];
+
+    /** A browser download that answers each call with the next of `pages` (the last repeats). */
+    function browserSequence(pages: Array<'sign-in' | 'access-denied' | number[]>) {
+      let i = 0;
+      return vi.fn(async () => {
+        const p = pages[Math.min(i++, pages.length - 1)];
+        if (p === 'sign-in') return savedFile([...Buffer.from(INTERSTITIAL)], 'text/html');
+        if (p === 'access-denied') return savedFile([...Buffer.from(ACCESS_DENIED)], 'text/html');
+        return savedFile(p, 'image/png');
+      });
+    }
+
+    function clientWithTab(
+      browserDownload: ReturnType<typeof browserSequence>,
+      openInBrowser: ((url: string) => Promise<boolean>) | null,
+      fetchImpl: FetchMock = twoStep(driveItem(), bytesResponse([9])),
+      captureToken = vi.fn(async () => jwt()),
+    ) {
+      return new SharePointClient({
+        env: env(),
+        captureToken,
+        knownHosts: () => [],
+        browserDownload,
+        openInBrowser,
+        signInPollMs: 1,
+        signInTimeoutMs: 5,
+        sleep: async () => {},
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      });
+    }
+
+    it('opens the file in a browser tab on the sign-in page, then retries and returns the file', async () => {
+      const browserDownload = browserSequence(['sign-in', 'sign-in', PNG]);
+      const openInBrowser = vi.fn(async () => true);
+      const fetchImpl = vi.fn(async () => bytesResponse([0]));
+      const out = await clientWithTab(browserDownload, openInBrowser, fetchImpl).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+
+      expect(out.data).toEqual(Buffer.from(PNG));
+      expect(openInBrowser).toHaveBeenCalledTimes(1);
+      expect(openInBrowser).toHaveBeenCalledWith(OBJECT_URL);
+      expect(browserDownload).toHaveBeenCalledTimes(3);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the bearer path when the session never appears within the wait', async () => {
+      const browserDownload = browserSequence(['sign-in']);
+      const openInBrowser = vi.fn(async () => true);
+      const out = await clientWithTab(browserDownload, openInBrowser).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+
+      expect(out.data).toEqual(Buffer.from([9]));
+      expect(openInBrowser).toHaveBeenCalledTimes(1);
+      // The first try, then a bounded number of retries (timeout / poll).
+      expect(browserDownload.mock.calls.length).toBeLessThanOrEqual(1 + 5);
+    });
+
+    it('opens at most one tab per host, however many files on it hit the sign-in page', async () => {
+      const browserDownload = browserSequence(['sign-in']);
+      const openInBrowser = vi.fn(async () => true);
+      const c = clientWithTab(browserDownload, openInBrowser, twoStep(driveItem(), bytesResponse([1])));
+      await c.downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+      // A second file on the same host: the first tab did not bring a session,
+      // and a second would not either. (Its bearer fallback outcome is not the point.)
+      await c.downloadFile(OBJECT_URL.replace('report.pdf', 'other.pdf'), 25 * 1024 * 1024).catch(() => {});
+      expect(openInBrowser).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets concurrent downloads on the same host share the one tab, then retry', async () => {
+      const browserDownload = browserSequence(['sign-in', 'sign-in', PNG]);
+      const openInBrowser = vi.fn(async () => true);
+      const c = clientWithTab(browserDownload, openInBrowser, vi.fn(async () => bytesResponse([0])));
+      const [a, b] = await Promise.all([
+        c.downloadFile(OBJECT_URL, 25 * 1024 * 1024),
+        c.downloadFile(OBJECT_URL.replace('report.pdf', 'other.pdf'), 25 * 1024 * 1024),
+      ]);
+      expect(openInBrowser).toHaveBeenCalledTimes(1);
+      expect(a.data).toEqual(Buffer.from(PNG));
+      expect(b.data).toEqual(Buffer.from(PNG));
+    });
+
+    it('fails fast with a 403 when the retry shows the file is not shared with the account', async () => {
+      const browserDownload = browserSequence(['sign-in', 'access-denied']);
+      const openInBrowser = vi.fn(async () => true);
+      const captureToken = vi.fn(async () => jwt());
+      const err = (await clientWithTab(browserDownload, openInBrowser, undefined, captureToken)
+        .downloadFile(OBJECT_URL, 25 * 1024 * 1024)
+        .catch((e: unknown) => e)) as McpToolError;
+      expect(err).toBeInstanceOf(McpToolError);
+      expect(err.status).toBe(403);
+      expect(captureToken).not.toHaveBeenCalled();
+    });
+
+    it('falls straight back to the bearer path when no tab can be opened', async () => {
+      const browserDownload = browserSequence(['sign-in']);
+      const openInBrowser = vi.fn(async () => false);
+      const out = await clientWithTab(browserDownload, openInBrowser).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+      expect(out.data).toEqual(Buffer.from([9]));
+      expect(browserDownload).toHaveBeenCalledTimes(1);
+    });
+
+    it('never opens a tab with the feature off (null opener)', async () => {
+      const browserDownload = browserSequence(['sign-in']);
+      const out = await clientWithTab(browserDownload, null).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+      expect(out.data).toEqual(Buffer.from([9]));
+      expect(browserDownload).toHaveBeenCalledTimes(1);
+    });
+
+    it('never opens a tab for an access-denied page or a file that came back', async () => {
+      const openInBrowser = vi.fn(async () => true);
+      await clientWithTab(browserSequence([PNG]), openInBrowser).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+      await clientWithTab(browserSequence(['access-denied']), openInBrowser)
+        .downloadFile(OBJECT_URL, 25 * 1024 * 1024)
+        .catch(() => {});
+      expect(openInBrowser).not.toHaveBeenCalled();
+    });
   });
 });
 

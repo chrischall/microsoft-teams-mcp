@@ -244,6 +244,7 @@ Everything is optional — by default the token is captured from your browser.
 | `TEAMS_CHATSVC_BASE` | Full override for the API base (default `https://teams.cloud.microsoft/api/chatsvc/<region>/v1`). |
 | `TEAMS_CAPTURE_TIMEOUT` | Seconds to wait for the Teams tab to issue a chat-service request. Defaults to `30`. The bridge deadline is derived from it (window + 15s). |
 | `TEAMS_TOKEN_CACHE` | `false` to keep the captured token in memory only. Defaults to on. |
+| `TEAMS_OPEN_SIGNIN_TAB` | `false` to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for (it gets SharePoint's sign-in page), the file's link opens in Chrome once per host so the browser signs in there, and the download is retried for up to 30s. The tab is left open. Local installs only. |
 | `TEAMS_TOKEN_FILE` | Where the captured token is cached. Defaults to `~/.microsoft-teams-mcp/token.json`. |
 | `TEAMS_RECAP_TOKEN_FILE` | Where the captured meeting-recap token is cached. Defaults to `~/.microsoft-teams-mcp/recap-token.json`. `TEAMS_TOKEN_CACHE=false` keeps it in memory too. |
 | `TEAMS_MCPS_REGION` | The region in the meeting-recap API path (`teams.cloud.microsoft/api/mcps/<region>`). Defaults to `us`. |
@@ -530,7 +531,10 @@ Everything is optional — by default the token is captured from your browser.
   every SharePoint host, so the first download may need
   [your Teams tab reloaded](#sharepoint-file-download) to capture it; a
   file your account cannot open, or one that could not be fetched, comes back as
-  metadata and its open link instead of failing. The caption names the
+  metadata and its open link instead of failing. On a local install, a file on
+  a SharePoint host the browser has not signed in to yet opens its link in a
+  Chrome tab (once per host; the tab is left open, `TEAMS_OPEN_SIGNIN_TAB=false`
+  turns it off) and the download is retried. The caption names the
   conversation beside its id (`title`, plus `participants` for an untitled
   chat), titled as `teams_list_conversations` titles it.
 

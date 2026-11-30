@@ -42,6 +42,7 @@
         "TEAMS_CHATSVC_BASE": "${user_config.chatsvc_base}",
         "TEAMS_CAPTURE_TIMEOUT": "${user_config.capture_timeout}",
         "TEAMS_TOKEN_CACHE": "${user_config.token_cache}",
+        "TEAMS_OPEN_SIGNIN_TAB": "${user_config.open_signin_tab}",
         "TEAMS_TOKEN_FILE": "${user_config.token_file}",
         "TEAMS_SUBSTRATE_TOKEN_FILE": "${user_config.substrate_token_file}",
         "TEAMS_SHAREPOINT_TOKEN_FILE": "${user_config.sharepoint_token_file}",
@@ -110,6 +111,12 @@
       "type": "string",
       "title": "Token cache (optional)",
       "description": "Optional. Set to false to keep the captured token in memory only. Defaults to on: it is cached so a restart within its ~23h lifetime needs no browser.",
+      "required": false
+    },
+    "open_signin_tab": {
+      "type": "string",
+      "title": "Open sign-in tab (optional)",
+      "description": "Optional. Set to false to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for, the file's link opens in Chrome once so the browser signs in there, then the download is retried. The tab is left open.",
       "required": false
     },
     "token_file": {
