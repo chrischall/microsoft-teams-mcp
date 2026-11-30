@@ -75,6 +75,33 @@ function isDownloadGrantMissing(err: unknown): boolean {
   return /\bdownload\b/i.test(m) && /not granted|denied/i.test(m);
 }
 
+/**
+ * Whether a browser-saved download is a SharePoint page served IN PLACE of the
+ * requested file. `?download=1` answers with HTML when it cannot hand over the
+ * file, and chrome.downloads saves that page as if it were the file. Seen live:
+ *   - the federated sign-in interstitial (a `Working...` page auto-POSTing to
+ *     `/_forms/default.aspx`) on a region host (`{tenant}ind-my`) the browser
+ *     held no session for;
+ *   - the access-denied / request-access page (script-first, no `<html>` up
+ *     front) for a file the user cannot open by its direct url.
+ * An HTML body for a file that is not itself a web page is never the file. For
+ * a shared `.html`/`.aspx` file only those pages' markers count, so a genuinely
+ * shared web page still comes back.
+ */
+function isPageInPlaceOfFile(data: Buffer, mime: string | undefined, objectUrl: string): boolean {
+  const head = data.subarray(0, 64 * 1024).toString('latin1');
+  const isHtml = /^text\/html\b/i.test(mime ?? '') || /^\s*<(!doctype\s+html|html|head|body|script)\b/i.test(head);
+  if (!isHtml) return false;
+  let wantsPage = false;
+  try {
+    wantsPage = /\.(x?html?|aspx?)$/i.test(new URL(objectUrl).pathname);
+  } catch {
+    // An unparseable url was vetted by the browser path already; treat as a file.
+  }
+  if (!wantsPage) return true;
+  return /\/_forms\/default\.aspx|g_requestAccessContext|\bAccessDenied\b/i.test(head);
+}
+
 /** Run one fetch, turning "never got a response" into an error naming the host and cause. */
 async function reachable<T>(url: string, run: () => Promise<T>): Promise<T> {
   try {
@@ -233,6 +260,11 @@ export class SharePointClient {
       return null;
     }
     await this.#removeTemp(meta.path);
+
+    // A sign-in or access-denied page saved in place of the file is not the
+    // file: let the bearer path (one token serves every host) try, and degrade
+    // to metadata + link cleanly if it cannot.
+    if (isPageInPlaceOfFile(data, meta.mime, objectUrl)) return null;
 
     // `bytes: 0` means the browser could not report the size, so the cap was not
     // checked above — enforce it now on the real length.
