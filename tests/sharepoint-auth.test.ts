@@ -260,6 +260,25 @@ describe('capture retry and audience hardening', () => {
     expect(err.message).toMatch(/audience is not SharePoint/i);
   });
 
+  it('accepts the v1 resource form of the SharePoint audience (GUID/host@tenant)', async () => {
+    captureRequestHeader.mockResolvedValue(
+      `Bearer ${jwtWithAud(`00000003-0000-0ff1-ce00-000000000000/${HOST}@11111111-2222-3333-4444-555555555555`)}`,
+    );
+    await expect(captureSharePointTokenViaFetchproxy(HOST, {})).resolves.toContain('.');
+  });
+
+  // #141: the guard must reject the other Office services' tokens — above all
+  // Substrate's, which this server captures itself.
+  it.each(['https://substrate.office.com', 'https://outlook.office.com', 'https://evil.example/sharepoint', 'https://sharepoint.com.evil.example'])(
+    'rejects a token whose audience is %s',
+    async (aud) => {
+      captureRequestHeader.mockResolvedValue(`Bearer ${jwtWithAud(aud)}`);
+      const err = (await captureSharePointTokenViaFetchproxy(HOST, {}).catch((e: unknown) => e)) as McpToolError;
+      expect(err).toBeInstanceOf(McpToolError);
+      expect(err.message).toMatch(/audience is not SharePoint/i);
+    },
+  );
+
   it('accepts an opaque (non-JWT) token rather than guessing its audience', async () => {
     captureRequestHeader.mockResolvedValue(`Bearer ${FAKE_TOKEN}`);
     await expect(captureSharePointTokenViaFetchproxy(HOST, {})).resolves.toBe(FAKE_TOKEN);
