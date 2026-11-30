@@ -2,12 +2,13 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { McpToolError } from '@chrischall/mcp-utils';
 
 const captureRequestHeader = vi.fn();
+const download = vi.fn();
 const start = vi.fn(async () => {});
 const close = vi.fn(async () => {});
 const createFetchproxyTransport = vi.fn((_opts: Record<string, unknown>) => ({
   start,
   close,
-  server: { captureRequestHeader },
+  server: { captureRequestHeader, download },
 }));
 
 vi.mock('@chrischall/mcp-utils/fetchproxy', async (importOriginal) => {
@@ -19,6 +20,7 @@ const {
   isSharePointHost,
   captureHostFor,
   captureSharePointTokenViaFetchproxy,
+  downloadSharePointFileViaBrowser,
   SHAREPOINT_TRUST_DOMAINS,
 } = await import('../src/sharepoint-auth.js');
 
@@ -33,6 +35,7 @@ const HOST = 'contoso-my.sharepoint.com';
 
 beforeEach(() => {
   captureRequestHeader.mockReset();
+  download.mockReset();
   start.mockClear();
   close.mockClear();
   createFetchproxyTransport.mockClear();
@@ -297,5 +300,56 @@ describe('capturing from several granted hosts', () => {
     expect(hosts).toEqual([OTHER, HOST].sort());
     const hello = createFetchproxyTransport.mock.calls.at(-1)![0] as { captureHeaders: { host: string }[] };
     expect(hello.captureHeaders.map((d) => d.host)).toEqual(expect.arrayContaining([HOST, OTHER]));
+  });
+});
+
+// Every download opens its own transport on the one bridge port and closes it
+// when done. Two at once in one process collided: the first close() tore down
+// the port the second was still using ("the MCP process holding the bridge
+// port exited while this request was in flight"), so a parallel fetch of two
+// attachments lost one to the ~30s token fallback (seen live 2026-11-30).
+describe('downloadSharePointFileViaBrowser, concurrently', () => {
+  const URL_A = `https://${HOST}/personal/u/Documents/a.png`;
+  const URL_B = `https://${HOST}/personal/u/Documents/b.png`;
+
+  it('runs one browser download at a time, never two transports open at once', async () => {
+    let open = 0;
+    let maxOpen = 0;
+    start.mockImplementation(async () => {
+      open += 1;
+      maxOpen = Math.max(maxOpen, open);
+    });
+    close.mockImplementation(async () => {
+      open -= 1;
+    });
+    download.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return { path: '/tmp/x', bytes: 1, mime: 'image/png' };
+    });
+
+    const results = await Promise.all([
+      downloadSharePointFileViaBrowser(URL_A, {}),
+      downloadSharePointFileViaBrowser(URL_B, {}),
+      downloadSharePointFileViaBrowser(URL_A, {}),
+    ]);
+
+    expect(results).toHaveLength(3);
+    expect(download).toHaveBeenCalledTimes(3);
+    expect(maxOpen).toBe(1);
+    start.mockImplementation(async () => {});
+    close.mockImplementation(async () => {});
+  });
+
+  it('a failed download does not hold up the next one', async () => {
+    download.mockRejectedValueOnce(new Error('download interrupted: NETWORK_FAILED'));
+    download.mockResolvedValueOnce({ path: '/tmp/y', bytes: 2 });
+
+    const [a, b] = await Promise.allSettled([
+      downloadSharePointFileViaBrowser(URL_A, {}),
+      downloadSharePointFileViaBrowser(URL_B, {}),
+    ]);
+
+    expect(a.status).toBe('rejected');
+    expect(b).toEqual({ status: 'fulfilled', value: { path: '/tmp/y', bytes: 2 } });
   });
 });

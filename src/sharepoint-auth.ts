@@ -112,20 +112,40 @@ export async function downloadSharePointFileViaBrowser(
     });
   }
 
-  const transport = bridgeDownloadTransport(env);
-  await transport.start();
-  try {
-    const res = await transport.server.download({
-      url: withDownloadQuery(target),
-      // A fresh unguessable name under one subdir, so the read-then-delete below
-      // never collides and never touches a file this server did not create.
-      filename: `microsoft-teams-mcp-tmp/${randomUUID()}`,
-      timeoutMs: DOWNLOAD_VERB_TIMEOUT_MS,
-    });
-    return { path: res.path, bytes: res.bytes, ...(res.mime !== undefined ? { mime: res.mime } : {}) };
-  } finally {
-    await transport.close().catch(() => {});
-  }
+  return oneAtATime(async () => {
+    const transport = bridgeDownloadTransport(env);
+    await transport.start();
+    try {
+      const res = await transport.server.download({
+        url: withDownloadQuery(target),
+        // A fresh unguessable name under one subdir, so the read-then-delete below
+        // never collides and never touches a file this server did not create.
+        filename: `microsoft-teams-mcp-tmp/${randomUUID()}`,
+        timeoutMs: DOWNLOAD_VERB_TIMEOUT_MS,
+      });
+      return { path: res.path, bytes: res.bytes, ...(res.mime !== undefined ? { mime: res.mime } : {}) };
+    } finally {
+      await transport.close().catch(() => {});
+    }
+  });
+}
+
+/** The tail of the browser-download queue (see {@link oneAtATime}). */
+let downloadQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Run browser downloads one at a time in this process. Each opens its own
+ * transport on the one bridge port and closes it when done; two at once
+ * collided — the first `close()` tore down the port the second was still using
+ * ("the MCP process holding the bridge port exited while this request was in
+ * flight"), so a parallel fetch of two attachments lost one to the slow token
+ * fallback (seen live 2026-11-30). A download takes about a second, so queueing
+ * costs little. A failed download releases the queue like a finished one.
+ */
+function oneAtATime<T>(run: () => Promise<T>): Promise<T> {
+  const result = downloadQueue.then(run, run);
+  downloadQueue = result.catch(() => {});
+  return result;
 }
 
 /** Add `download=1` so SharePoint serves the file bytes, not the web viewer HTML. */
