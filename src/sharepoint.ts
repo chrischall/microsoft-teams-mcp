@@ -76,30 +76,45 @@ function isDownloadGrantMissing(err: unknown): boolean {
 }
 
 /**
- * Whether a browser-saved download is a SharePoint page served IN PLACE of the
- * requested file. `?download=1` answers with HTML when it cannot hand over the
- * file, and chrome.downloads saves that page as if it were the file. Seen live:
- *   - the federated sign-in interstitial (a `Working...` page auto-POSTing to
- *     `/_forms/default.aspx`) on a region host (`{tenant}ind-my`) the browser
- *     held no session for;
- *   - the access-denied / request-access page (script-first, no `<html>` up
- *     front) for a file the user cannot open by its direct url.
- * An HTML body for a file that is not itself a web page is never the file. For
- * a shared `.html`/`.aspx` file only those pages' markers count, so a genuinely
- * shared web page still comes back.
+ * What a browser-saved download is when SharePoint served a page IN PLACE of
+ * the requested file: `?download=1` answers with HTML when it cannot hand over
+ * the file, and chrome.downloads saves that page as if it were the file. Seen
+ * live:
+ *   - `'sign-in'`: the federated sign-in interstitial (a `Working...` page
+ *     auto-POSTing to `/_forms/default.aspx`) on a host the browser held no
+ *     session for, e.g. a region host (`{tenant}ind-my`) never visited;
+ *   - `'access-denied'`: the access-denied / request-access page
+ *     (script-first, carrying `g_requestAccessContext`) for a file the user's
+ *     account has not been given;
+ *   - `'other-page'`: any other HTML body for a file that is not itself a web
+ *     page — never the file.
+ * `null` means the bytes are the file. For a shared `.html`/`.aspx` file only
+ * the sign-in and access-denied markers count, so a genuine web page comes back.
  */
-function isPageInPlaceOfFile(data: Buffer, mime: string | undefined, objectUrl: string): boolean {
+type PageInPlaceOfFile = 'sign-in' | 'access-denied' | 'other-page';
+
+/** The host of a url for a message, or the url itself when it will not parse. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+function pageInPlaceOfFile(data: Buffer, mime: string | undefined, objectUrl: string): PageInPlaceOfFile | null {
   const head = data.subarray(0, 64 * 1024).toString('latin1');
   const isHtml = /^text\/html\b/i.test(mime ?? '') || /^\s*<(!doctype\s+html|html|head|body|script)\b/i.test(head);
-  if (!isHtml) return false;
+  if (!isHtml) return null;
+  if (/\/_forms\/default\.aspx/i.test(head)) return 'sign-in';
+  if (/g_requestAccessContext|\bAccessDenied\b/i.test(head)) return 'access-denied';
   let wantsPage = false;
   try {
     wantsPage = /\.(x?html?|aspx?)$/i.test(new URL(objectUrl).pathname);
   } catch {
     // An unparseable url was vetted by the browser path already; treat as a file.
   }
-  if (!wantsPage) return true;
-  return /\/_forms\/default\.aspx|g_requestAccessContext|\bAccessDenied\b/i.test(head);
+  return wantsPage ? null : 'other-page';
 }
 
 /** Run one fetch, turning "never got a response" into an error naming the host and cause. */
@@ -261,10 +276,23 @@ export class SharePointClient {
     }
     await this.#removeTemp(meta.path);
 
-    // A sign-in or access-denied page saved in place of the file is not the
-    // file: let the bearer path (one token serves every host) try, and degrade
-    // to metadata + link cleanly if it cannot.
-    if (isPageInPlaceOfFile(data, meta.mime, objectUrl)) return null;
+    // A page saved in place of the file is not the file.
+    const page = pageInPlaceOfFile(data, meta.mime, objectUrl);
+    // Access denied: the browser asked as the user's own account and was
+    // refused. The bearer token is that same account, so trying it would only
+    // burn a capture timeout (~60s) to reach the same 403. Fail now, as a 403,
+    // which the attachment tool turns into "ask whoever shared it for access".
+    if (page === 'access-denied') {
+      throw new McpToolError(`Your account cannot open this file on ${hostOf(objectUrl)}.`, {
+        kind: 'http',
+        status: 403,
+        hint: 'Open its link to request access from whoever shared it, then retry.',
+      });
+    }
+    // A sign-in page (no browser session on that host) or any other page: let
+    // the bearer path (one token serves every host) try, and degrade to
+    // metadata + link cleanly if it cannot.
+    if (page !== null) return null;
 
     // `bytes: 0` means the browser could not report the size, so the cap was not
     // checked above — enforce it now on the real length.
