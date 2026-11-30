@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.14.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.13.1...v0.14.0) (2026-11-30)
+
+
+### Features
+
+* **sharepoint:** read shared SharePoint files via browser download ([#140](https://github.com/chrischall/microsoft-teams-mcp/issues/140)) ([5eb5249](https://github.com/chrischall/microsoft-teams-mcp/commit/5eb5249be84fb16378159bf48bb9d1ad656aa36b))
+
+
+### Bug Fixes
+
+* **deps:** bump fast-xml-parser from 5.12.0 to 5.12.1 in the production-dependencies group ([#133](https://github.com/chrischall/microsoft-teams-mcp/issues/133)) ([3308f19](https://github.com/chrischall/microsoft-teams-mcp/commit/3308f19df0111fc27acfed7b4bd5b9f5910b815f))
+* **deps:** bump unpdf from 2.1.0 to 2.2.1 in the production-dependencies group ([#135](https://github.com/chrischall/microsoft-teams-mcp/issues/135)) ([4bb6374](https://github.com/chrischall/microsoft-teams-mcp/commit/4bb6374eb44016cf3fcd6867af8e69e86692321f))
+* **sharepoint:** fail fast on a shared file the account cannot open ([#144](https://github.com/chrischall/microsoft-teams-mcp/issues/144)) ([924ced8](https://github.com/chrischall/microsoft-teams-mcp/commit/924ced8bc979e1aa789e04f53f64cadac45ae998))
+* **sharepoint:** never return a sign-in or access-denied page as a shared file ([#142](https://github.com/chrischall/microsoft-teams-mcp/issues/142)) ([9063ea2](https://github.com/chrischall/microsoft-teams-mcp/commit/9063ea232463a14eb69385031eae8ba917da4211))
+* **sharepoint:** reject other Office services' tokens in the audience guard ([#143](https://github.com/chrischall/microsoft-teams-mcp/issues/143)) ([d14146d](https://github.com/chrischall/microsoft-teams-mcp/commit/d14146ddb7b9d91c984a5a36398980a305cb758a))
+
 ## [0.13.1](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.13.0...v0.13.1) (2026-11-12)
 
 
