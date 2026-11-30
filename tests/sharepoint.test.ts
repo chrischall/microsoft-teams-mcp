@@ -334,11 +334,25 @@ describe('SharePointClient browser-download path', () => {
     '<script type="text/javascript">\r\n\tvar g_requestAccessContext = {"listItemId":1};</script>' +
     '<div id="AccessDenied">You need permission</div>';
 
-  it('falls back to the bearer path when the browser saved an access-denied page, not the file', async () => {
+  // The browser asked as the user's own account and was refused; the bearer
+  // token is that same account, so trying it only burns a capture timeout.
+  it('fails fast with a 403 when the browser saved an access-denied page — no token capture', async () => {
     const saved = savedFile([...Buffer.from(ACCESS_DENIED)], 'text/html');
-    const fetchImpl = twoStep(driveItem(), bytesResponse([2]));
-    const out = await clientWithBrowser(async () => saved, fetchImpl).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
-    expect(out.data).toEqual(Buffer.from([2]));
+    const fetchImpl = vi.fn(async () => bytesResponse([2]));
+    const captureToken = vi.fn(async () => jwt());
+    const c = new SharePointClient({
+      env: env(),
+      captureToken,
+      knownHosts: () => [],
+      browserDownload: async () => saved,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const err = (await c.downloadFile(OBJECT_URL, 25 * 1024 * 1024).catch((e: unknown) => e)) as McpToolError;
+    expect(err).toBeInstanceOf(McpToolError);
+    expect(err.status).toBe(403);
+    expect(captureToken).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(existsSync(saved.path)).toBe(false);
   });
 
   const HTML_URL = OBJECT_URL.replace(/report\.pdf$/, 'notes.html');
