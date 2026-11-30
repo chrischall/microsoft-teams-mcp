@@ -256,14 +256,28 @@ export async function captureSharePointTokenViaFetchproxy(
 }
 
 /**
- * Reject a captured token whose audience is plainly not SharePoint's, before it
- * is cached and replayed into repeated 401s. The capture snapshots whatever
+ * Whether one `aud` value names SharePoint: the resource GUID (bare, or in its
+ * v1 form `GUID/host@tenant`), or a url whose host is a concrete
+ * `*.sharepoint.com` tenant host. Any other Office service — notably
+ * `substrate.office.com`, whose token this server also captures — is not.
+ */
+function isSharePointAudience(aud: string): boolean {
+  if (aud === SHAREPOINT_RESOURCE_GUID || aud.startsWith(`${SHAREPOINT_RESOURCE_GUID}/`)) return true;
+  try {
+    return isSharePointHost(new URL(aud).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reject a captured token whose audience is not SharePoint's, before it is
+ * cached and replayed into repeated 401s. The capture snapshots whatever
  * `Authorization` header the browser sent to the host; this guards against
  * snapshotting a wrong-audience token (a different Office service's) by
- * mistake. Lenient on purpose: a token whose payload will not decode, or whose
- * `aud` is absent, is accepted — only a decodable `aud` that names neither the
- * SharePoint resource GUID nor a `sharepoint`/`.office.com` audience is
- * refused.
+ * mistake. Lenient only about what it cannot read: a token whose payload will
+ * not decode, or whose `aud` is absent, is accepted — a decodable `aud` that
+ * {@link isSharePointAudience} does not accept is refused.
  */
 function verifySharePointAudience(token: string, label: string): void {
   const parts = token.split('.');
@@ -276,9 +290,7 @@ function verifySharePointAudience(token: string, label: string): void {
   }
   const auds = (Array.isArray(aud) ? aud : [aud]).filter((a): a is string => typeof a === 'string' && a !== '');
   if (auds.length === 0) return;
-  const ok = auds.some(
-    (a) => a === SHAREPOINT_RESOURCE_GUID || /sharepoint/i.test(a) || /(^|\/\/)[^/]*\.office\.com/i.test(a),
-  );
+  const ok = auds.some(isSharePointAudience);
   if (!ok) {
     throw new McpToolError(`Captured a token for ${label} whose audience is not SharePoint's.`, {
       kind: 'credential_rejected',
