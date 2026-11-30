@@ -78,7 +78,7 @@ describe('captureTokenViaFetchproxy', () => {
     expect(opts.port).toBe(37_149);
     // The header capture beside mcp-utils' always-on fetch verb — and no DOM
     // read: the Activity feed comes from the chat service, not the page.
-    expect([...opts.capabilities].sort()).toEqual(['capture_request_header', 'fetch']);
+    expect([...opts.capabilities].sort()).toEqual(['capture_request_header', 'download', 'fetch']);
     // Declares the whole bridge scope (bridge-scope.ts); reads only its own header.
     expect(opts.captureHeaders).toEqual(bridgeCaptureDecls([]));
     expect(close).toHaveBeenCalledTimes(1);

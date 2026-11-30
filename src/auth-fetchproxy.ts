@@ -26,7 +26,12 @@
  * code that needs a token, as Outlook's client does, so a server run with
  * `TEAMS_ACCESS_TOKEN` never has to load the bridge to boot.
  */
-import { captureBearerHeader, createFetchproxyTransport, type CaptureTransport } from '@chrischall/mcp-utils/fetchproxy';
+import {
+  captureBearerHeader,
+  createFetchproxyTransport,
+  type CaptureTransport,
+  type FetchproxyTransport,
+} from '@chrischall/mcp-utils/fetchproxy';
 import { readPortEnv } from '@chrischall/mcp-utils';
 import { captureWindowMs } from './capture-window.js';
 import { BRIDGE_TRUST_DOMAINS, CAPTURE_DECL, withBridgeScope } from './bridge-scope.js';
@@ -76,6 +81,47 @@ export const bridgeScopedTransport =
   (env: NodeJS.ProcessEnv, sharePointHosts: readonly string[] = []) =>
   (opts: Parameters<typeof createFetchproxyTransport>[0]): CaptureTransport =>
     createCaptureTransport(withBridgeScope(opts, env, sharePointHosts));
+
+/**
+ * How long the SharePoint shared-file `download` verb may wait for the browser
+ * to finish the download, in ms. Downloads can be multi-MB, so it is generous;
+ * the transport deadline below is set past it so the extension's own
+ * "download stalled" answer is the one the caller sees, not a bare deadline.
+ */
+export const DOWNLOAD_VERB_TIMEOUT_MS = 120_000;
+
+/**
+ * A full bridge transport for the SharePoint shared-file `download` verb (not a
+ * capture). It declares the one bridge scope exactly as every capture does
+ * (`withBridgeScope` pins the same domains, capture headers and
+ * {@link BRIDGE_CAPABILITIES}, so the download never re-offers a capture's grant
+ * and vice versa), and exposes `server.download(...)`.
+ *
+ * The download runs through `chrome.downloads` — the browser's own network
+ * stack and cookies — so it needs NO token capture and no SharePoint request
+ * from the page: an idle tab whose cached token starves the bearer capture
+ * still downloads here. The verb is browser-wide and gated by `domains`
+ * (`sharepoint.com`), so any tenant SharePoint host is reachable without having
+ * been granted a capture decl first.
+ *
+ * Built through this module's `createFetchproxyTransport` binding so a test's
+ * `vi.mock('@chrischall/mcp-utils/fetchproxy')` stub is the one used, as the
+ * capture transports are.
+ */
+export function bridgeDownloadTransport(env: NodeJS.ProcessEnv = process.env): FetchproxyTransport {
+  return createFetchproxyTransport<FetchproxyTransport>(
+    withBridgeScope(
+      {
+        port: getWsPort(),
+        serverName: PACKAGE_NAME,
+        version: VERSION,
+        // Past the verb's own timeout so the extension's reply wins the race.
+        fetchTimeoutMs: DOWNLOAD_VERB_TIMEOUT_MS + 15_000,
+      },
+      env,
+    ),
+  );
+}
 
 /**
  * Capture a chat-service access token from the user's signed-in Teams tab.

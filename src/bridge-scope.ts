@@ -27,6 +27,7 @@
  */
 import { dirname, join } from 'node:path';
 import { parseBoolEnv } from '@chrischall/mcp-utils';
+import type { Capability } from '@chrischall/mcp-utils/fetchproxy';
 import { createFileStatePersistence } from '@chrischall/mcp-utils/session';
 import { sharePointTokenCachePath } from './sharepoint-token-cache.js';
 import { reportCacheWriteFailure } from './token-cache.js';
@@ -37,6 +38,23 @@ export interface CaptureDecl {
   path: string;
   headerName: string;
 }
+
+/**
+ * The inner-verb capabilities EVERY hello of this server declares, as one set.
+ *
+ * The same thrash the capture-header list causes (see the module note) a
+ * differing CAPABILITY set causes too: the bridge offers a grant whenever a
+ * hello's declared capabilities exceed the approved ones, and approving it
+ * replaces the stored set. The three captures need only `capture_request_header`
+ * (beside the `fetch` base verb every fetchproxy transport carries); the
+ * SharePoint shared-file download needs `download` (`chrome.downloads`, the
+ * browser's own cookies — no token capture, so an idle tab's cached token no
+ * longer starves the fetch). If the captures declared the smaller set and the
+ * download the larger, every switch between them would re-offer the grant. So
+ * all four declare this one set, and `withBridgeScope` pins it on every hello —
+ * the download grant is approved once and never re-offered.
+ */
+export const BRIDGE_CAPABILITIES: readonly Capability[] = ['fetch', 'capture_request_header', 'download'];
 
 /**
  * The chat-service capture: any chat-service call on the New Teams host. An
@@ -67,10 +85,18 @@ export const RECAP_CAPTURE_DECL = {
 } as const;
 
 /**
- * Every domain the server captures from. `sharepoint.com` is the family domain:
- * the bridge accepts any `*.sharepoint.com` host under it.
+ * The SharePoint family domain. The bridge accepts any `*.sharepoint.com` host
+ * under it — for both `domains` (the trust record) and `tabDomains` (which tabs
+ * a capture may read), where a concrete per-tenant host is not allowed because
+ * every tabDomain must be one of the declared `domains`.
  */
-export const BRIDGE_TRUST_DOMAINS = [CAPTURE_DECL.host, 'sharepoint.com', SUBSTRATE_CAPTURE_DECL.host] as const;
+export const SHAREPOINT_DOMAIN = 'sharepoint.com';
+
+/**
+ * Every domain the server captures from. {@link SHAREPOINT_DOMAIN} is the family
+ * domain: the bridge accepts any `*.sharepoint.com` host under it.
+ */
+export const BRIDGE_TRUST_DOMAINS = [CAPTURE_DECL.host, SHAREPOINT_DOMAIN, SUBSTRATE_CAPTURE_DECL.host] as const;
 
 /**
  * True for a concrete SharePoint tenant host (`{label}.sharepoint.com`), such
@@ -149,21 +175,35 @@ export function rememberSharePointHost(host: string, env: NodeJS.ProcessEnv = pr
  * The hello options of a capture transport, widened to the one scope: the
  * domains and capture headers mcp-utils derived from the single capture are
  * replaced with {@link BRIDGE_TRUST_DOMAINS} and {@link bridgeCaptureDecls}
- * (plus `extraSharePointHosts`, the hosts a SharePoint capture is about to try).
- * The verb set is unchanged — every capture is `capture_request_header`.
+ * (plus `extraSharePointHosts`, the hosts a SharePoint capture is about to try),
+ * and the capability set with {@link BRIDGE_CAPABILITIES}. The verb set is the
+ * same on every hello — the captures use `capture_request_header`, the
+ * shared-file download uses `download`, and all declare both so neither
+ * re-offers the other's grant.
  */
 export function withBridgeScope<T extends object>(
   opts: T,
   env: NodeJS.ProcessEnv,
   extraSharePointHosts: readonly string[] = [],
-): T & { domains: string[]; tabDomains: string[]; captureHeaders: CaptureDecl[] } {
+): T & { domains: string[]; tabDomains: string[]; captureHeaders: CaptureDecl[]; capabilities: Capability[] } {
   const hosts = [...knownSharePointHosts(env), ...extraSharePointHosts];
   return {
     ...opts,
     domains: [...BRIDGE_TRUST_DOMAINS],
-    // Only Teams needs a page: the SharePoint and search captures read requests
-    // the Teams tab makes, so a tab on those domains would do nothing.
-    tabDomains: [CAPTURE_DECL.host],
+    // The Teams tab is where the chat-service, search and recap captures read
+    // their requests. A SharePoint capture also reads requests the Teams tab
+    // makes — but an idle tab's cached token means it makes none, so the capture
+    // starves. Allowing a SharePoint tab here too lets the capture ALSO snapshot
+    // an authenticated request a SharePoint tab makes — i.e. the user opening
+    // the file once — turning that documented fallback into a reliable one. It
+    // is the FAMILY domain `sharepoint.com` (every tabDomain must be one of the
+    // declared `domains`, which rules out a concrete per-tenant host), and it
+    // matches any `*.sharepoint.com` tab. tabDomains is a tab-matching hint, not
+    // the trust record (that is `domains`), so this never re-pairs. The
+    // `download` verb is browser-wide (`chrome.downloads`), gated by `domains`,
+    // and needs no tab.
+    tabDomains: [CAPTURE_DECL.host, SHAREPOINT_DOMAIN],
     captureHeaders: bridgeCaptureDecls(hosts),
+    capabilities: [...BRIDGE_CAPABILITIES],
   };
 }

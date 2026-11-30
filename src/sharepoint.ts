@@ -25,11 +25,14 @@
  * As with `chatsvc.ts`, once a token is held every request is a plain Node
  * `fetch` — the bridge is only ever touched to capture the token.
  */
+import { readFile, rm } from 'node:fs/promises';
 import { fetchBounded, McpToolError, parseBoolEnv } from '@chrischall/mcp-utils';
 import { describeTransportFailure } from './network-error.js';
 import { createCapturedTokenManager, type TokenManager } from '@chrischall/mcp-utils/session';
 import { createSharePointTokenCache, type SharePointTokenCache } from './sharepoint-token-cache.js';
 import { knownSharePointHosts } from './bridge-scope.js';
+import { PACKAGE_NAME } from './version.js';
+import type { BrowserDownloadResult } from './sharepoint-auth.js';
 
 /**
  * Capture a SharePoint token for `host` lazily.
@@ -45,8 +48,32 @@ async function captureSharePointTokenLazily(hosts: string[]): Promise<string> {
   return mod.captureSharePointTokenViaFetchproxy(hosts);
 }
 
+/**
+ * Download a shared file through the browser's own `chrome.downloads`, lazily
+ * (see {@link captureSharePointTokenLazily} for why the bridge peer is only ever
+ * imported on demand). Returns the saved local path + metadata.
+ */
+async function downloadViaBrowserLazily(objectUrl: string, env: NodeJS.ProcessEnv): Promise<BrowserDownloadResult> {
+  const mod = await import('./sharepoint-auth.js');
+  return mod.downloadSharePointFileViaBrowser(objectUrl, env);
+}
+
 /** Per-request deadline, covering the body read. */
 const REQUEST_TIMEOUT_MS = 60_000;
+
+/** Sentinel: the browser `download` capability is declared but not yet granted in the bridge. */
+const GRANT_NEEDED = Symbol('download-grant-needed');
+
+/**
+ * Whether a browser-download failure is specifically the `download` capability
+ * not being granted yet (the one-time approval), as opposed to the capability
+ * being unavailable (Safari) or the saved file being off-machine (hosted). The
+ * bridge reports it as `capability "download" not granted` / `capability_denied`.
+ */
+function isDownloadGrantMissing(err: unknown): boolean {
+  const m = err instanceof Error ? err.message : '';
+  return /\bdownload\b/i.test(m) && /not granted|denied/i.test(m);
+}
 
 /** Run one fetch, turning "never got a response" into an error naming the host and cause. */
 async function reachable<T>(url: string, run: () => Promise<T>): Promise<T> {
@@ -71,6 +98,14 @@ export interface SharePointClientOptions {
   captureToken?: (hosts: string[]) => Promise<string>;
   /** The SharePoint hosts the bridge has granted a capture of. Default: `knownSharePointHosts(env)`. */
   knownHosts?: () => string[];
+  /**
+   * Download a shared file through the browser (`chrome.downloads`), returning
+   * the saved local path. Injected for tests so no suite touches the real
+   * bridge; default downloads via the bridge lazily. A thrown error or a
+   * `null` means "browser download unavailable" and the client falls back to
+   * the bearer-token path.
+   */
+  browserDownload?: (objectUrl: string) => Promise<BrowserDownloadResult | null>;
   fetchImpl?: typeof fetch;
 }
 
@@ -78,6 +113,7 @@ export class SharePointClient {
   readonly #env: NodeJS.ProcessEnv;
   readonly #capture: (hosts: string[]) => Promise<string>;
   readonly #knownHosts: () => string[];
+  readonly #browserDownload: (objectUrl: string) => Promise<BrowserDownloadResult | null>;
   readonly #fetchImpl: typeof fetch;
   readonly #cache: SharePointTokenCache | null;
   /**
@@ -94,6 +130,7 @@ export class SharePointClient {
     this.#env = opts.env ?? process.env;
     this.#capture = opts.captureToken ?? captureSharePointTokenLazily;
     this.#knownHosts = opts.knownHosts ?? (() => knownSharePointHosts(this.#env));
+    this.#browserDownload = opts.browserDownload ?? ((objectUrl) => downloadViaBrowserLazily(objectUrl, this.#env));
     // A receiver-safe wrapper, never the bare global: older undici throws
     // `Illegal invocation` when `fetch` is called with a non-global receiver.
     this.#fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
@@ -122,14 +159,133 @@ export class SharePointClient {
    * Download the contents of a shared file by its `objectUrl` (the `url` a file
    * attachment carries). Returns the bytes, the mime type and the byte count.
    *
+   * Two paths, browser-first:
+   *   1. {@link #downloadViaBrowser} — `chrome.downloads` with the browser's own
+   *      cookies. No token capture, so it works even when an idle Teams tab's
+   *      cached token would starve the bearer capture, and on any tenant host
+   *      without a per-host grant. Local installs only (it reads the saved file
+   *      off the same disk).
+   *   2. {@link #downloadViaBearer} — the SharePoint v2.1 shares API with a
+   *      captured bearer token. The fallback: hosted installs, Safari (no
+   *      `chrome.downloads`), or a denied/failed browser download.
+   *
    * The URL comes out of message content — i.e. it is attacker-influenced — so
-   * it is vetted BEFORE a token is resolved: https only, and a concrete
-   * `*.sharepoint.com` tenant host. Anything else would hand the SharePoint
-   * bearer to whoever wrote the message.
+   * each path vets it (https only, a concrete `*.sharepoint.com` tenant host)
+   * BEFORE it is used. Anything else would hand the browser's cookies or the
+   * SharePoint bearer to whoever wrote the message.
    */
   async downloadFile(objectUrl: string, maxBytes: number): Promise<{ mimeType: string; data: Buffer; size: number }> {
     this.#requireConfigured();
 
+    // An oversize file thrown here propagates (the attachment tool degrades to
+    // metadata + link) rather than falling through to the bearer path, which
+    // would otherwise capture a token only to re-derive the same limit.
+    const viaBrowser = await this.#downloadViaBrowser(objectUrl, maxBytes);
+    if (viaBrowser !== null && viaBrowser !== GRANT_NEEDED) return viaBrowser;
+
+    // The browser path was unavailable. If it was specifically a MISSING grant
+    // (a local install where the user has not yet approved the `download`
+    // capability), the bearer path will probably hit its flaky capture — so if
+    // it fails too, tell the user the one thing that fixes everything: approve
+    // the grant. Otherwise (hosted, Safari) the bearer path is simply the way.
+    try {
+      return await this.#downloadViaBearer(objectUrl, maxBytes);
+    } catch (err) {
+      throw viaBrowser === GRANT_NEEDED ? this.#withGrantHint(err) : err;
+    }
+  }
+
+  /**
+   * The browser-download path. Returns the bytes, {@link GRANT_NEEDED} when the
+   * `download` capability has not been approved in the bridge yet, or `null`
+   * when it is unavailable for any other reason (hosted install, Safari, a bad
+   * URL) — either sentinel sends the caller to the bearer path. Throws only for
+   * an oversize file: a terminal, actionable outcome.
+   */
+  async #downloadViaBrowser(
+    objectUrl: string,
+    maxBytes: number,
+  ): Promise<{ mimeType: string; data: Buffer; size: number } | typeof GRANT_NEEDED | null> {
+    let meta: BrowserDownloadResult | null;
+    try {
+      meta = await this.#browserDownload(objectUrl);
+    } catch (err) {
+      // Unavailable, denied, or a bad URL — the bearer path vets and reports.
+      // A missing `download` grant is singled out so the caller can say so.
+      return isDownloadGrantMissing(err) ? GRANT_NEEDED : null;
+    }
+    if (meta === null) return null;
+
+    // The browser reports the size before we read: refuse an oversize file
+    // without reading it, same as the bearer path's `size` check.
+    if (typeof meta.bytes === 'number' && meta.bytes > maxBytes) {
+      await this.#removeTemp(meta.path);
+      throw this.#tooLargeError(meta.bytes, maxBytes);
+    }
+
+    let data: Buffer;
+    try {
+      data = await readFile(meta.path);
+    } catch {
+      // The saved file is not on this machine (a hosted install) or vanished:
+      // fall back to the bearer path.
+      await this.#removeTemp(meta.path);
+      return null;
+    }
+    await this.#removeTemp(meta.path);
+
+    // `bytes: 0` means the browser could not report the size, so the cap was not
+    // checked above — enforce it now on the real length.
+    if (data.length > maxBytes) throw this.#tooLargeError(data.length, maxBytes);
+
+    const mimeType = typeof meta.mime === 'string' && meta.mime !== '' ? meta.mime.split(';')[0].trim() : 'application/octet-stream';
+    return { mimeType, data, size: data.length };
+  }
+
+  /** Delete a browser-downloaded temp file, best-effort (it was ours to clean up). */
+  async #removeTemp(path: string): Promise<void> {
+    await rm(path, { force: true }).catch(() => {});
+  }
+
+  /**
+   * Append, to a failed bearer-path error, the one fix for a local install whose
+   * only problem is the un-approved `download` grant: approve it and the file
+   * downloads straight through the browser with no token capture at all.
+   */
+  #withGrantHint(err: unknown): unknown {
+    const extra =
+      `If this is a local install, the simplest fix is to approve the ContextMint Bridge grant that adds ` +
+      `file download for ${PACKAGE_NAME} (open the extension popup) — then the file is fetched straight through ` +
+      `the browser with no token capture needed.`;
+    if (err instanceof McpToolError) {
+      return new McpToolError(err.message, {
+        ...(err.kind !== undefined ? { kind: err.kind } : {}),
+        ...(err.status !== undefined ? { status: err.status } : {}),
+        hint: err.hint !== undefined && err.hint !== '' ? `${err.hint} ${extra}` : extra,
+        cause: err,
+      });
+    }
+    return err;
+  }
+
+  /** The oversize-file error, shared by both download paths. */
+  #tooLargeError(size: number, maxBytes: number): McpToolError {
+    const mb = (n: number) => `${Math.round(n / (1024 * 1024))} MB`;
+    return new McpToolError(`The file is ${mb(size)}, larger than the ${mb(maxBytes)} download limit.`, {
+      kind: 'http',
+      hint: `This file is ${mb(size)}; open it with its link rather than downloading it here.`,
+    });
+  }
+
+  /**
+   * The bearer-token path: the SharePoint v2.1 shares API with a token captured
+   * from the browser. The fallback when {@link #downloadViaBrowser} is
+   * unavailable.
+   */
+  async #downloadViaBearer(
+    objectUrl: string,
+    maxBytes: number,
+  ): Promise<{ mimeType: string; data: Buffer; size: number }> {
     let target: URL;
     try {
       target = new URL(objectUrl);
@@ -168,11 +324,7 @@ export class SharePointClient {
     // surfaces this hint) instead of fetching to the byte limit and tripping a
     // less actionable read error.
     if (typeof meta.size === 'number' && meta.size > maxBytes) {
-      const mb = (n: number) => `${Math.round(n / (1024 * 1024))} MB`;
-      throw new McpToolError(`The file is ${mb(meta.size)}, larger than the ${mb(maxBytes)} download limit.`, {
-        kind: 'http',
-        hint: `This file is ${mb(meta.size)}; open it with its link rather than downloading it here.`,
-      });
+      throw this.#tooLargeError(meta.size, maxBytes);
     }
 
     const downloadUrl = meta['@content.downloadUrl'];
