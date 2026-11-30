@@ -134,7 +134,9 @@ export function registerAttachmentTools(
         'with the reason in conversion_error. ' +
         'The first download may need your Teams tab reloaded to capture a short-lived SharePoint token, which ' +
         'then serves every SharePoint host; a file your account cannot open, or one that could not be fetched, ' +
-        'comes back as metadata and its open link instead of failing. The caption names the conversation beside ' +
+        'comes back as metadata and its open link instead of failing. On a local install, a file on a SharePoint ' +
+        'host the browser has not signed in to yet opens its link in a Chrome tab (once per host; the tab is left ' +
+        'open) and the download is retried. The caption names the conversation beside ' +
         'its id: title (as teams_list_conversations names it — an untitled group chat by its participants, a 1:1 ' +
         'by the other person) and participants. Does not mark anything read.' +
         UNTRUSTED_DESCRIPTION_SUFFIX,

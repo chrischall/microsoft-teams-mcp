@@ -73,6 +73,13 @@
           "isSecret": false
         },
         {
+          "name": "TEAMS_OPEN_SIGNIN_TAB",
+          "description": "Set to false to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for, the file's link opens in Chrome once so the browser signs in there, then the download is retried. The tab is left open.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
           "name": "TEAMS_TOKEN_CACHE",
           "description": "Set to false to keep the captured token in memory only. Defaults to on: it is cached so a restart within its ~23h lifetime needs no browser.",
           "isRequired": false,
