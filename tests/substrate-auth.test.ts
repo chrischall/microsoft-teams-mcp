@@ -65,7 +65,7 @@ describe('captureSubstrateTokenViaFetchproxy', () => {
     };
     expect(opts.domains).toEqual(['teams.cloud.microsoft', 'sharepoint.com', 'substrate.office.com']);
     expect(opts.port).toBe(37_149);
-    expect([...opts.capabilities].sort()).toEqual(['capture_request_header', 'fetch']);
+    expect([...opts.capabilities].sort()).toEqual(['capture_request_header', 'download', 'fetch']);
     // Declares the whole bridge scope (bridge-scope.ts); reads only its own header.
     expect(opts.captureHeaders).toEqual(bridgeCaptureDecls([]));
     expect(opts.fetchTimeoutMs).toBe(45_000);

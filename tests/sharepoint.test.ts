@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpToolError } from '@chrischall/mcp-utils';
 import { SharePointClient } from '../src/sharepoint.js';
 
@@ -25,11 +28,16 @@ function client(
   fetchImpl: FetchMock,
   capture: (hosts: string[]) => Promise<string> = async () => jwt(),
   knownHosts: string[] = [],
+  // Default to "no browser download" so these tests exercise the bearer path.
+  // The browser-first path has its own suite below.
+  browserDownload: (objectUrl: string) => Promise<{ path: string; bytes: number; mime?: string } | null> = async () =>
+    null,
 ) {
   return new SharePointClient({
     env: env(),
     captureToken: capture,
     knownHosts: () => knownHosts,
+    browserDownload,
     fetchImpl: fetchImpl as unknown as typeof fetch,
   });
 }
@@ -227,6 +235,133 @@ describe('SharePointClient.downloadFile', () => {
       25 * 1024 * 1024,
     );
     expect(capture).toHaveBeenCalledWith(['contoso-my.sharepoint.com']);
+  });
+});
+
+describe('SharePointClient browser-download path', () => {
+  let dir: string;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A real temp file holding `bytes`, returned as a browser download. */
+  function savedFile(bytes: number[], mime?: string): { path: string; bytes: number; mime?: string } {
+    dir = mkdtempSync(join(tmpdir(), 'teams-sp-dl-'));
+    const path = join(dir, 'download.bin');
+    writeFileSync(path, Buffer.from(bytes));
+    return { path, bytes: bytes.length, ...(mime !== undefined ? { mime } : {}) };
+  }
+
+  function clientWithBrowser(
+    browserDownload: (objectUrl: string) => Promise<{ path: string; bytes: number; mime?: string } | null>,
+    fetchImpl: FetchMock = vi.fn(async () => bytesResponse([9])),
+  ) {
+    return new SharePointClient({
+      env: env(),
+      captureToken: async () => jwt(),
+      knownHosts: () => [],
+      browserDownload,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+  }
+
+  it('returns the browser-downloaded bytes without ever touching the bearer fetch', async () => {
+    const saved = savedFile([1, 2, 3, 4], 'application/vnd.ms-excel');
+    const fetchImpl = vi.fn(async () => bytesResponse([0]));
+    const out = await clientWithBrowser(async () => saved, fetchImpl).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+
+    expect(out).toEqual({ mimeType: 'application/vnd.ms-excel', data: Buffer.from([1, 2, 3, 4]), size: 4 });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('deletes the temp file it read', async () => {
+    const saved = savedFile([1, 2, 3]);
+    await clientWithBrowser(async () => saved).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+    expect(existsSync(saved.path)).toBe(false);
+  });
+
+  it('defaults the mime type when the browser reports none', async () => {
+    const saved = savedFile([5, 6]);
+    const out = await clientWithBrowser(async () => saved).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+    expect(out.mimeType).toBe('application/octet-stream');
+  });
+
+  it('rejects an oversize file by its reported size, without reading or falling back', async () => {
+    const saved = savedFile([1, 2, 3]);
+    const over = { ...saved, bytes: 50 * 1024 * 1024 };
+    const fetchImpl = vi.fn(async () => bytesResponse([0]));
+    const p = clientWithBrowser(async () => over, fetchImpl).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+    await expect(p).rejects.toThrow(/larger than/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(existsSync(saved.path)).toBe(false);
+  });
+
+  it('falls back to the bearer path when the browser download is unavailable (null)', async () => {
+    const fetchImpl = twoStep(driveItem(), bytesResponse([7, 7]));
+    const out = await clientWithBrowser(async () => null, fetchImpl).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+    expect(out.data).toEqual(Buffer.from([7, 7]));
+    expect(String(fetchImpl.mock.calls[0][0])).toContain('/_api/v2.1/shares/');
+  });
+
+  it('falls back to the bearer path when the browser download throws', async () => {
+    const fetchImpl = twoStep(driveItem(), bytesResponse([8]));
+    const out = await clientWithBrowser(async () => {
+      throw new Error('no chrome.downloads here');
+    }, fetchImpl).downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+    expect(out.data).toEqual(Buffer.from([8]));
+  });
+
+  it('adds "approve the download grant" to the bearer error when the browser path was refused for a missing grant', async () => {
+    const fetchImpl = twoStep(driveItem(), bytesResponse([1]));
+    const c = new SharePointClient({
+      env: env(),
+      // The bearer capture fails (the flaky path), surfacing an McpToolError.
+      captureToken: async () => {
+        throw new McpToolError('could not capture a SharePoint token (timed out).', { hint: 'Reload Teams.' });
+      },
+      knownHosts: () => [],
+      browserDownload: async () => {
+        throw new Error('capability "download" not granted (declared: [fetch, capture_request_header])');
+      },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const err = (await c.downloadFile(OBJECT_URL, 25 * 1024 * 1024).catch((e: unknown) => e)) as McpToolError;
+    expect(err).toBeInstanceOf(McpToolError);
+    expect(err.hint).toMatch(/approve the ContextMint Bridge grant/i);
+    // The original hint is preserved alongside the new advice.
+    expect(err.hint).toMatch(/Reload Teams/);
+  });
+
+  it('does NOT add the grant advice when the browser path failed for an ordinary reason', async () => {
+    const fetchImpl = twoStep(driveItem(), bytesResponse([1]));
+    const c = new SharePointClient({
+      env: env(),
+      captureToken: async () => {
+        throw new McpToolError('could not capture a SharePoint token (timed out).', { hint: 'Reload Teams.' });
+      },
+      knownHosts: () => [],
+      browserDownload: async () => {
+        throw new Error('no chrome.downloads in this browser');
+      },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const err = (await c.downloadFile(OBJECT_URL, 25 * 1024 * 1024).catch((e: unknown) => e)) as McpToolError;
+    expect(err.hint).not.toMatch(/approve the ContextMint Bridge grant/i);
+  });
+
+  it('falls back to the bearer path when the saved file is not on this machine', async () => {
+    const fetchImpl = twoStep(driveItem(), bytesResponse([3]));
+    const out = await clientWithBrowser(async () => ({ path: '/no/such/teams-mcp/file.bin', bytes: 10 }), fetchImpl).downloadFile(
+      OBJECT_URL,
+      25 * 1024 * 1024,
+    );
+    expect(out.data).toEqual(Buffer.from([3]));
+  });
+
+  it('enforces the cap on the real length when the browser could not report the size', async () => {
+    const saved = savedFile([1, 2, 3, 4, 5]);
+    const unknownSize = { ...saved, bytes: 0 };
+    await expect(clientWithBrowser(async () => unknownSize).downloadFile(OBJECT_URL, 3)).rejects.toThrow(/larger than/);
   });
 });
 

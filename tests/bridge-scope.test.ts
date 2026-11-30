@@ -88,7 +88,7 @@ describe('the one bridge scope every capture declares', () => {
     for (const hello of [chat, search, files, recap]) {
       expect([...hello.domains].sort()).toEqual([...BRIDGE_TRUST_DOMAINS].sort());
       expect(hello.captureHeaders).toEqual(bridgeCaptureDecls([SP_A]));
-      expect([...hello.capabilities].sort()).toEqual(['capture_request_header', 'fetch']);
+      expect([...hello.capabilities].sort()).toEqual(['capture_request_header', 'download', 'fetch']);
     }
   });
 
@@ -123,7 +123,9 @@ describe('known SharePoint hosts', () => {
   });
 
   it('declares a new host on the capture that needs it, but remembers it only once that capture succeeds', async () => {
-    captureRequestHeader.mockRejectedValueOnce(new Error('timed out'));
+    // Both SharePoint attempts fail (the capture retries once on a timeout), so
+    // the host is never remembered; the later chat capture uses the default.
+    captureRequestHeader.mockRejectedValueOnce(new Error('timed out')).mockRejectedValueOnce(new Error('timed out'));
     await expect(captureSharePointTokenViaFetchproxy(SP_A, env)).rejects.toThrow();
     expect(lastHello().captureHeaders).toEqual(bridgeCaptureDecls([SP_A]));
     expect(knownSharePointHosts(env)).toEqual([]);

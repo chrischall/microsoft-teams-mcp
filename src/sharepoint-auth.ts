@@ -1,6 +1,14 @@
 /**
  * Bootstrap-only fetchproxy auth for SharePoint shared-file download.
  *
+ * This module holds TWO ways to get a shared file's bytes. The PRIMARY one is
+ * `downloadSharePointFileViaBrowser`: the bridge's `download` verb
+ * (`chrome.downloads`, the browser's own cookies and TLS) fetches the file with
+ * no token at all, so an idle Teams tab's cached token can never starve it. The
+ * token-capture path below is the FALLBACK (and the only path on a hosted
+ * install, where the bridge has no browser to download through): the rest of
+ * this comment documents it.
+ *
  * A shared file in a Teams chat lives in SharePoint, not the Teams AMS object
  * store that holds inline images, so downloading its contents needs a
  * SharePoint token — NOT the chat-service token `auth-fetchproxy.ts` captures.
@@ -45,12 +53,87 @@
  * code that needs a token, as `auth-fetchproxy.ts` is, so a server run with
  * `TEAMS_DISABLE_FETCHPROXY` never has to load the bridge to boot.
  */
+import { randomUUID } from 'node:crypto';
 import { captureBearerHeader, type CaptureTransport } from '@chrischall/mcp-utils/fetchproxy';
 import { McpToolError } from '@chrischall/mcp-utils';
 import { captureWindowMs } from './capture-window.js';
-import { bridgeScopedTransport, getWsPort } from './auth-fetchproxy.js';
+import { bridgeScopedTransport, bridgeDownloadTransport, DOWNLOAD_VERB_TIMEOUT_MS, getWsPort } from './auth-fetchproxy.js';
 import { BRIDGE_TRUST_DOMAINS, isSharePointHost, rememberSharePointHost, sharePointCaptureDecl } from './bridge-scope.js';
 import { PACKAGE_NAME, VERSION } from './version.js';
+
+/** The SharePoint/Office 365 resource the captured token's `aud` must name. */
+const SHAREPOINT_RESOURCE_GUID = '00000003-0000-0ff1-ce00-000000000000';
+
+/** What the browser's `chrome.downloads` saved: an absolute local path + metadata. */
+export interface BrowserDownloadResult {
+  /** Absolute local path the browser saved the file to. On the SAME machine as this server only. */
+  path: string;
+  /** Saved size in bytes; `0` when the browser could not report it. */
+  bytes: number;
+  /** Server-reported MIME type, when known. */
+  mime?: string;
+}
+
+/**
+ * Download a shared SharePoint file through the browser's own `chrome.downloads`
+ * — real cookies, real TLS fingerprint — and return the local path it saved to.
+ *
+ * This is the PRIMARY path for a shared file: it needs no token capture, so the
+ * cached-token-starves-the-capture failure (an idle Teams tab makes no fresh
+ * SharePoint request, so there is nothing to snapshot) cannot happen. The file
+ * host is gated by the transport's `domains` (`sharepoint.com`), so any tenant
+ * host works without a per-host capture grant. `?download=1` is added so
+ * SharePoint returns the file bytes rather than the web viewer's HTML.
+ *
+ * Only usable where this server shares a disk with the browser (a LOCAL
+ * install): the returned path is on the browser's machine. The caller reads it
+ * and, on any failure — this being a hosted install, Safari (no
+ * `chrome.downloads`), or a denied capability — falls back to the bearer path.
+ *
+ * Import this module LAZILY, as the capture path is, so a boot with
+ * `TEAMS_DISABLE_FETCHPROXY` never loads the optional bridge peer.
+ */
+export async function downloadSharePointFileViaBrowser(
+  objectUrl: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<BrowserDownloadResult> {
+  let target: URL;
+  try {
+    target = new URL(objectUrl);
+  } catch {
+    throw new McpToolError('Refusing to download a file whose link is not a URL.', {
+      hint: 'Pass a file url exactly as a message listing returned it.',
+    });
+  }
+  const host = target.hostname;
+  if (target.protocol !== 'https:' || !isSharePointHost(host)) {
+    throw new McpToolError(`Refusing to download a file from ${target.protocol}//${host}.`, {
+      hint: 'Only https files on a *.sharepoint.com tenant host are downloaded.',
+    });
+  }
+
+  const transport = bridgeDownloadTransport(env);
+  await transport.start();
+  try {
+    const res = await transport.server.download({
+      url: withDownloadQuery(target),
+      // A fresh unguessable name under one subdir, so the read-then-delete below
+      // never collides and never touches a file this server did not create.
+      filename: `microsoft-teams-mcp-tmp/${randomUUID()}`,
+      timeoutMs: DOWNLOAD_VERB_TIMEOUT_MS,
+    });
+    return { path: res.path, bytes: res.bytes, ...(res.mime !== undefined ? { mime: res.mime } : {}) };
+  } finally {
+    await transport.close().catch(() => {});
+  }
+}
+
+/** Add `download=1` so SharePoint serves the file bytes, not the web viewer HTML. */
+function withDownloadQuery(target: URL): string {
+  const u = new URL(target.toString());
+  u.searchParams.set('download', '1');
+  return u.toString();
+}
 
 /**
  * The domains the SharePoint capture trusts: the one bridge scope
@@ -114,43 +197,107 @@ export async function captureSharePointTokenViaFetchproxy(
   }
   const label = list.join(' or ');
 
-  // `captureBearerHeader` flattens a capture failure into a plain Error, so the
-  // refusal's type is noted here, where it is still a typed error.
-  let refused = false;
-  const scoped = bridgeScopedTransport(env, list);
+  // One capture attempt. A bridge scope refusal (the host is not yet granted)
+  // is turned into a typed, actionable McpToolError here — it will NOT get
+  // better on a retry, so the retry wrapper leaves McpToolErrors alone and only
+  // re-runs a plain capture failure (an idle-tab timeout).
+  const attempt = async (): Promise<string> => {
+    let refused = false;
+    const scoped = bridgeScopedTransport(env, list);
+    try {
+      return await captureBearerHeader({
+        // Any call the browser makes to one of these hosts. Concrete hosts, never
+        // a wildcard — see the module note.
+        captures: list.map(sharePointCaptureDecl),
+        // The one bridge scope (`bridge-scope.ts`), with these hosts' captures
+        // added to the remembered ones so the hello asks for exactly what it is
+        // about to read.
+        domains: SHAREPOINT_TRUST_DOMAINS,
+        // Read per capture, not at import: see `capture-window.ts`.
+        windowMs: captureWindowMs(env),
+        port: getWsPort(),
+        serverName: PACKAGE_NAME,
+        version: VERSION,
+        what: `a SharePoint token for ${label}`,
+        guidance:
+          `Open the file once in your signed-in browser (or reload your Teams tab) and retry while it ` +
+          `loads — that is what makes the page call ${label} with the SharePoint token we capture. ` +
+          `On a local install the file is normally downloaded straight through the browser with no token at all.`,
+        createTransport: (opts) => noteScopeRefusal(scoped(opts), () => (refused = true)),
+      });
+    } catch (err) {
+      if (!refused) throw err;
+      throw new McpToolError(`The ContextMint Bridge has not yet allowed a SharePoint token capture from ${label}.`, {
+        hint:
+          `Open the ContextMint Bridge extension popup and approve the pending scope update for ${PACKAGE_NAME}, ` +
+          `which adds ${label} (no need to remove or re-pair it). Then retry, and reload your Teams tab while it waits.`,
+        cause: err,
+      });
+    }
+  };
+
+  // Retry once on a timed-out capture window: the page may simply not have made
+  // a SharePoint request inside the first window, and a second often catches
+  // one. A scope refusal (a typed McpToolError) is already actionable, and a
+  // token-validation failure (too short, or no header at all) would only return
+  // the same on a retry — neither is retried.
   let token: string;
   try {
-    token = await captureBearerHeader({
-      // Any call the browser makes to one of these hosts. Concrete hosts, never
-      // a wildcard — see the module note.
-      captures: list.map(sharePointCaptureDecl),
-      // The one bridge scope (`bridge-scope.ts`), with these hosts' captures
-      // added to the remembered ones so the hello asks for exactly what it is
-      // about to read.
-      domains: SHAREPOINT_TRUST_DOMAINS,
-      // Read per capture, not at import: see `capture-window.ts`.
-      windowMs: captureWindowMs(env),
-      port: getWsPort(),
-      serverName: PACKAGE_NAME,
-      version: VERSION,
-      what: `a SharePoint token for ${label}`,
-      guidance:
-        `Reload your signed-in Teams tab and retry while it loads — that makes the ` +
-        `page call ${label} with the SharePoint token we capture.`,
-      createTransport: (opts) => noteScopeRefusal(scoped(opts), () => (refused = true)),
-    });
+    token = await attempt();
   } catch (err) {
-    if (!refused) throw err;
-    throw new McpToolError(`The ContextMint Bridge has not yet allowed a SharePoint token capture from ${label}.`, {
-      hint:
-        `Open the ContextMint Bridge extension popup and approve the pending scope update for ${PACKAGE_NAME}, ` +
-        `which adds ${label} (no need to remove or re-pair it). Then retry, and reload your Teams tab while it waits.`,
-      cause: err,
-    });
+    if (!isRetryableCaptureError(err)) throw err;
+    token = await attempt();
   }
+
+  verifySharePointAudience(token, label);
   // Granted and captured: every later hello declares these hosts too.
   for (const h of list) rememberSharePointHost(h, env);
   return token;
+}
+
+/**
+ * Reject a captured token whose audience is plainly not SharePoint's, before it
+ * is cached and replayed into repeated 401s. The capture snapshots whatever
+ * `Authorization` header the browser sent to the host; this guards against
+ * snapshotting a wrong-audience token (a different Office service's) by
+ * mistake. Lenient on purpose: a token whose payload will not decode, or whose
+ * `aud` is absent, is accepted — only a decodable `aud` that names neither the
+ * SharePoint resource GUID nor a `sharepoint`/`.office.com` audience is
+ * refused.
+ */
+function verifySharePointAudience(token: string, label: string): void {
+  const parts = token.split('.');
+  if (parts.length < 2) return;
+  let aud: unknown;
+  try {
+    aud = (JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { aud?: unknown }).aud;
+  } catch {
+    return;
+  }
+  const auds = (Array.isArray(aud) ? aud : [aud]).filter((a): a is string => typeof a === 'string' && a !== '');
+  if (auds.length === 0) return;
+  const ok = auds.some(
+    (a) => a === SHAREPOINT_RESOURCE_GUID || /sharepoint/i.test(a) || /(^|\/\/)[^/]*\.office\.com/i.test(a),
+  );
+  if (!ok) {
+    throw new McpToolError(`Captured a token for ${label} whose audience is not SharePoint's.`, {
+      kind: 'credential_rejected',
+      hint:
+        `The browser's last request to ${label} carried a token for a different service. Open the file in ` +
+        `SharePoint (or reload Teams) so the page makes a SharePoint request, then retry.`,
+    });
+  }
+}
+
+/**
+ * Whether a failed capture attempt is worth one retry: only a bridge/window
+ * timeout is. A scope refusal is a typed {@link McpToolError} (actionable as
+ * is), and a token-validation failure — the header was too short, or none was
+ * captured — would return the same on a retry, so neither qualifies.
+ */
+function isRetryableCaptureError(err: unknown): boolean {
+  if (err instanceof McpToolError) return false;
+  return err instanceof Error && !/too short|returned no header/i.test(err.message);
 }
 
 /** Call `onRefused` when the bridge refuses a capture for being outside the granted scope. */

@@ -108,7 +108,7 @@ describe('captureSharePointTokenViaFetchproxy', () => {
     // concrete host (HOSTNAME_RE rejects a wildcard capture host).
     expect(opts.domains).toEqual(['teams.cloud.microsoft', 'sharepoint.com', 'substrate.office.com']);
     expect(opts.port).toBe(37_149);
-    expect([...opts.capabilities].sort()).toEqual(['capture_request_header', 'fetch']);
+    expect([...opts.capabilities].sort()).toEqual(['capture_request_header', 'download', 'fetch']);
     // The whole bridge scope plus the host about to be captured (bridge-scope.ts).
     expect(opts.captureHeaders).toEqual(bridgeCaptureDecls([HOST]));
     expect(close).toHaveBeenCalledTimes(1);
@@ -164,13 +164,15 @@ describe('captureSharePointTokenViaFetchproxy', () => {
     await expect(captureSharePointTokenViaFetchproxy(HOST)).rejects.toThrow(/no header/);
   });
 
-  it('wraps a capture failure with guidance to reload the signed-in Teams tab', async () => {
+  it('wraps a capture failure with guidance to open the file or reload Teams', async () => {
     captureRequestHeader.mockRejectedValue(new Error('timed out'));
     const err = await captureSharePointTokenViaFetchproxy(HOST).catch((e: Error) => e);
     expect((err as Error).message).toMatch(/timed out/);
-    // The token is captured while the signed-in Teams tab loads, not by opening
-    // the team-site file, so the hint points at reloading that tab.
-    expect((err as Error).message).toMatch(/reload your signed-in Teams tab/i);
+    // The token is captured off an authenticated SharePoint request the browser
+    // makes — opening the file, or the Teams tab loading — so the hint points at
+    // both, and notes a local install usually downloads with no token at all.
+    expect((err as Error).message).toMatch(/open the file/i);
+    expect((err as Error).message).toMatch(/reload your Teams tab/i);
     expect((err as Error).message).toMatch(new RegExp(HOST.replace(/\./g, '\\.')));
   });
 
@@ -209,11 +211,58 @@ describe('a SharePoint host the bridge has not granted yet', () => {
   });
 
   it('leaves any other capture failure as the plain error it was', async () => {
-    captureRequestHeader.mockRejectedValueOnce(new Error('timed out'));
+    // Persistent so the retry (one extra attempt on a plain timeout) also fails.
+    captureRequestHeader.mockRejectedValue(new Error('timed out'));
     const err = (await captureSharePointTokenViaFetchproxy(HOST, {}).catch((e: unknown) => e)) as Error;
 
     expect(err).not.toBeInstanceOf(McpToolError);
     expect(err.message).toMatch(/timed out/);
+  });
+});
+
+describe('capture retry and audience hardening', () => {
+  /** A JWT whose payload carries `aud`. Signature is irrelevant — only `aud` is read. */
+  const jwtWithAud = (aud: unknown): string => {
+    const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    // Pad the signature segment so the whole token clears the length guard.
+    return `${b64({ alg: 'none' })}.${b64({ aud })}.${'x'.repeat(200)}`;
+  };
+
+  it('retries once on a plain capture timeout and returns the token the second time', async () => {
+    captureRequestHeader.mockRejectedValueOnce(new Error('timed out')).mockResolvedValueOnce(`Bearer ${FAKE_TOKEN}`);
+
+    await expect(captureSharePointTokenViaFetchproxy(HOST, {})).resolves.toBe(FAKE_TOKEN);
+    expect(captureRequestHeader).toHaveBeenCalledTimes(2);
+  });
+
+  it('does NOT retry a bridge scope refusal — it will not get better in a second window', async () => {
+    const scopeRefusal = Object.assign(new Error('scope changed'), { name: 'FetchproxyScopeError' });
+    captureRequestHeader.mockRejectedValueOnce(scopeRefusal).mockResolvedValueOnce(`Bearer ${FAKE_TOKEN}`);
+
+    await expect(captureSharePointTokenViaFetchproxy(HOST, {})).rejects.toBeInstanceOf(McpToolError);
+    expect(captureRequestHeader).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a token whose audience is the SharePoint resource GUID', async () => {
+    captureRequestHeader.mockResolvedValue(`Bearer ${jwtWithAud('00000003-0000-0ff1-ce00-000000000000')}`);
+    await expect(captureSharePointTokenViaFetchproxy(HOST, {})).resolves.toContain('.');
+  });
+
+  it('accepts a token whose audience names a SharePoint host', async () => {
+    captureRequestHeader.mockResolvedValue(`Bearer ${jwtWithAud(`https://${HOST}`)}`);
+    await expect(captureSharePointTokenViaFetchproxy(HOST, {})).resolves.toContain('.');
+  });
+
+  it('rejects a decodable token whose audience is plainly not SharePoint, before caching it', async () => {
+    captureRequestHeader.mockResolvedValue(`Bearer ${jwtWithAud('https://graph.microsoft.com')}`);
+    const err = (await captureSharePointTokenViaFetchproxy(HOST, {}).catch((e: unknown) => e)) as McpToolError;
+    expect(err).toBeInstanceOf(McpToolError);
+    expect(err.message).toMatch(/audience is not SharePoint/i);
+  });
+
+  it('accepts an opaque (non-JWT) token rather than guessing its audience', async () => {
+    captureRequestHeader.mockResolvedValue(`Bearer ${FAKE_TOKEN}`);
+    await expect(captureSharePointTokenViaFetchproxy(HOST, {})).resolves.toBe(FAKE_TOKEN);
   });
 });
 
