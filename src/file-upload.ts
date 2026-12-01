@@ -12,8 +12,11 @@
  * Wire design — the SharePoint "vroom" v2.0 API with the SharePoint token this
  * server already captures for downloads (`sharepoint.ts`; `aud` = SharePoint,
  * one token serves every host of the tenant — verified live 2026-11-09 for
- * reads). NONE of the writes below has been observed live: each needs a live
- * check (see the manual script `scripts/manual-send-attachment.mjs`).
+ * reads). Executed live 2026-12-01 (`scripts/manual-send-attachment.mjs`):
+ * `me/drive`, the small PUT (69 B), the upload session (4.5 MiB) and the
+ * file cards, in the self-chat; and `invite` to the one other member of a 1:1
+ * chat, which returned success. Not yet run live: the channel rows (the team
+ * site url key below is still unverified), and a group chat's invite.
  *
  *   GET  https://{tenant}-my.sharepoint.com/_api/v2.0/me/drive          → {id, webUrl}   (OneDrive)
  *   GET  {teamSiteUrl}/_api/v2.0/drive                                   → {id, webUrl}   (channel)
@@ -27,7 +30,8 @@
  * `properties.files` (keys recorded live in docs/plans/2026-10-10-chatsvc-api.md:
  * fileName, fileType, title, objectUrl, baseUrl, id, itemid, type, state,
  * fileInfo{fileUrl,itemId,serverRelativeUrl,shareId,shareUrl,siteUrl}) — the
- * values this writes for them are inferred, not captured from a send.
+ * values this writes for them were inferred, and Teams stored them unchanged
+ * and rendered them as file cards on 2026-12-01.
  */
 import { fetchBounded, McpToolError, readEnvVar } from '@chrischall/mcp-utils';
 import type { RawConversation } from './chatsvc.js';
@@ -381,7 +385,8 @@ function parse<T>(body: string): T {
  * every `properties.*` value is, of Teams file cards. The keys are those
  * received messages carry (docs/plans/2026-10-10-chatsvc-api.md); the
  * constant values (`version`, `state`, `permissionScope`, `fileChicletState`)
- * are inferred and need the live check.
+ * are inferred; Teams kept them as written and rendered the cards (live
+ * 2026-12-01).
  */
 export function filesProperty(files: readonly UploadedFile[]): string {
   return JSON.stringify(

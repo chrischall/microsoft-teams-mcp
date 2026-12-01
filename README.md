@@ -729,9 +729,10 @@ Everything is optional — by default the token is captured from your browser.
   stops the send — the message is never posted without its files — and the
   error names the permission SharePoint wanted (and any file already
   uploaded). The result gives the message id and each file's name, size and
-  link. **Not yet verified against a live tenant:** the OneDrive/SharePoint
-  upload, the sharing call and the file-card shape — try it in `48:notes`
-  first (`scripts/manual-send-attachment.mjs`).
+  link. Verified live (2026-12-01) in the self-chat and a 1:1 chat: the
+  OneDrive upload (single request and upload session), sharing with the
+  other member, and the file cards. Channel attachments are not yet verified
+  live (`scripts/manual-send-attachment.mjs` exercises `48:notes`).
 - `teams_edit_message` — replace the text of one of your own messages:
   `conversation`, `message_id` (one you sent — someone else's, a deleted
   message or a system event is refused before any preview), `text`, and
