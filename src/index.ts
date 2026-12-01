@@ -24,6 +24,8 @@ import { registerHealthcheckTool } from './tools/healthcheck.js';
 import { registerExportTools } from './tools/export.js';
 import { registerTranscriptTools } from './tools/transcript.js';
 import { registerRecapTools } from './tools/recap.js';
+import { registerUploadSlotTools } from './tools/upload-slots.js';
+import { SharePointUploader } from './file-upload.js';
 
 loadDotenvSafely();
 
@@ -37,11 +39,14 @@ loadDotenvSafely();
  * `SubstrateClient`, which holds the search token, and `RecapClient`, which
  * holds the meeting-recap token.
  */
+const sharepoint = new SharePointClient();
 const deps: TeamsDeps = {
   chatsvc: new ChatServiceClient(),
-  sharepoint: new SharePointClient(),
+  sharepoint,
   substrate: new SubstrateClient(),
   recap: new RecapClient(),
+  // Uploads attachments through the same SharePoint token manager.
+  files: new SharePointUploader(sharepoint),
 };
 
 await runMcp({
@@ -68,6 +73,7 @@ await runMcp({
     registerExportTools,
     registerTranscriptTools,
     registerRecapTools,
+    registerUploadSlotTools,
     registerHealthcheckTool,
   ],
 });

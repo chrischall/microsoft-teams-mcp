@@ -22,6 +22,8 @@ import { registerHealthcheckTool } from '../src/tools/healthcheck.js';
 import { registerExportTools } from '../src/tools/export.js';
 import { registerTranscriptTools } from '../src/tools/transcript.js';
 import { registerRecapTools } from '../src/tools/recap.js';
+import { registerUploadSlotTools } from '../src/tools/upload-slots.js';
+import type { AttachmentUploader } from '../src/file-upload.js';
 
 export async function servedTools() {
   const deps = {
@@ -32,6 +34,7 @@ export async function servedTools() {
       suggestPeople: async () => [],
     },
     recap: { isConfigured: () => false, readCollabObject: async () => [] },
+    files: { upload: async () => { throw new Error('unused'); }, share: async () => {} } as AttachmentUploader,
     sharepoint: { downloadFile: async () => ({ mimeType: '', data: Buffer.alloc(0), size: 0 }) } as unknown as SharePointClient,
   };
 
@@ -54,6 +57,7 @@ export async function servedTools() {
     registerExportTools(server, deps);
     registerTranscriptTools(server, deps);
     registerRecapTools(server, deps);
+    registerUploadSlotTools(server);
   });
   try {
     return (await h.client.listTools()).tools;

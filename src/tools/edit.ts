@@ -35,6 +35,8 @@ import { wrapApiError } from './errors.js';
 import { formatParam, mentionArg, resolveMentions, resolveTarget } from './send.js';
 import { untrustedField, untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
 import { workMeta } from './hints.js';
+import { attachmentsParam } from '../attachments.js';
+import { attachmentResult, deliverAttachments, mergedFilesProperty, planAttachments, type AttachOptions } from './attach.js';
 
 const TOOL = 'teams_edit_message';
 
@@ -64,7 +66,10 @@ export function sameBody(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
-export function registerEditTools(server: McpServer, { chatsvc }: Pick<TeamsDeps, 'chatsvc'>): void {
+export function registerEditTools(
+  server: McpServer,
+  { chatsvc, ...attach }: Pick<TeamsDeps, 'chatsvc'> & AttachOptions,
+): void {
   server.registerTool(
     TOOL,
     {
@@ -79,7 +84,8 @@ export function registerEditTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         'message marked edited. The result says whether reading the message back shows the edit (verified); ' +
         'status "unknown" means Teams did not confirm it and the read-back did not show it — check the message ' +
         `before retrying. conversation "${SELF_CHAT}" (or "notes" / "self") is the user's own notes self-chat — ` +
-        'use it to try this tool. ' +
+        'use it to try this tool. attachments adds files to the message as file cards (kept beside any it already has), ' +
+        'uploaded and shared exactly as teams_send_message does; the edit is never made without them. ' +
         CONFIRM_FLOW_SENTENCE +
         ' The preview shows the conversation, the current text, the new text and exactly what will replace it. ' +
         CONFIRM_INJECTION_RULE +
@@ -101,10 +107,11 @@ export function registerEditTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
           .describe('The whole new message: plain text (newlines kept, :key: shortcodes become emoji), or Markdown with format "markdown".'),
         format: formatParam,
         mentions: z.array(mentionArg).max(20).optional().describe('People to @-mention in text.'),
+        attachments: attachmentsParam,
         confirmToken: confirmTokenParam,
       },
     },
-    async ({ conversation, message_id, text, format = 'text', mentions, confirmToken }, ctx) => {
+    async ({ conversation, message_id, text, format = 'text', mentions, attachments, confirmToken }, ctx) => {
       try {
         const me = await chatsvc.meMri();
         const target = await resolveTarget(chatsvc, conversation, me, 'edit a message in');
@@ -115,6 +122,8 @@ export function registerEditTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
           });
         }
         const before = original.content ?? '';
+        // Every file is read, vetted and hashed on BOTH calls; nothing is uploaded here.
+        const plan = attachments !== undefined ? await planAttachments(chatsvc, attach, target, attachments, me) : undefined;
 
         const people = await resolveMentions(chatsvc, target.id, mentions ?? []);
         const rendered = renderMessageHtml(
@@ -126,7 +135,7 @@ export function registerEditTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         // A mention span names only who it shows, so the people are compared too.
         const mentionedNow = rendered.mentions.map((m) => m.mri.toLowerCase());
         const mentionedBefore = mentionsOf(original.properties?.mentions).map((m) => m.mri.toLowerCase());
-        if (sameBody(content, before) && mentionedNow.join('\n') === mentionedBefore.join('\n')) {
+        if (plan === undefined && sameBody(content, before) && mentionedNow.join('\n') === mentionedBefore.join('\n')) {
           return untrustedResult({ status: 'unchanged', conversation: target, message_id });
         }
 
@@ -139,7 +148,8 @@ export function registerEditTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
           properties: {
             mentions: rendered.mentions.length > 0 ? mentionsProperty(rendered.mentions) : '[]',
             ...(typeof qtdMsgs === 'string' && quotePrefix(before) !== '' ? { qtdMsgs } : {}),
-          },
+            ...(plan !== undefined ? { files: mergedFilesProperty(original.properties?.files, []) } : {}),
+          } as Record<string, string>,
         };
         const path = `/users/ME/conversations/${encodeURIComponent(target.id)}/messages/${encodeURIComponent(message_id)}`;
 
@@ -148,7 +158,9 @@ export function registerEditTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
           action: 'chat.edit_message',
           message: 'Review and confirm this edit before it replaces your Teams message:',
           // The title is someone else's text: JSON-quoted so it cannot break out of its quotes.
-          summary: `Edit your message ${message_id} in ${target.kind} ${JSON.stringify(target.title)}`,
+          summary:
+            `Edit your message ${message_id} in ${target.kind} ${JSON.stringify(target.title)}` +
+            (plan ? `, adding ${plan.files.length} attached file${plan.files.length === 1 ? '' : 's'}` : ''),
           account: me,
           target: `${target.id}/${message_id}`,
           request: { method: 'PUT', path, body },
@@ -166,10 +178,16 @@ export function registerEditTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
                   ),
                 }
               : {}),
+            ...(plan ? { ...plan.preview, note: 'properties.files gets the new file cards once the files are uploaded.' } : {}),
           },
           confirmToken,
         });
         if (gate) return gate;
+
+        // Confirmed: upload and share every file first; any failure throws, so
+        // the edit is never made without its files.
+        const uploaded = plan ? await deliverAttachments(attach, plan) : [];
+        if (uploaded.length > 0) body.properties.files = mergedFilesProperty(original.properties?.files, uploaded);
 
         const { status, ...settled } = await writeAndReadBack(
           () => chatsvc.editMessage(target.id, message_id, body),
@@ -178,7 +196,8 @@ export function registerEditTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
           'edit',
           'the new text',
         );
-        return untrustedResult({ status: status === 'done' ? 'edited' : 'unknown', conversation: target, message_id, ...settled });
+        const files = plan ? await attachmentResult(plan, uploaded, status === 'done') : {};
+        return untrustedResult({ status: status === 'done' ? 'edited' : 'unknown', conversation: target, message_id, ...files, ...settled });
       } catch (err) {
         throw wrapApiError(err, 'edit the message');
       }

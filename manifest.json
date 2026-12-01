@@ -43,6 +43,8 @@
         "TEAMS_CAPTURE_TIMEOUT": "${user_config.capture_timeout}",
         "TEAMS_TOKEN_CACHE": "${user_config.token_cache}",
         "TEAMS_OPEN_SIGNIN_TAB": "${user_config.open_signin_tab}",
+        "TEAMS_UPLOAD_DIRS": "${user_config.upload_dirs}",
+        "TEAMS_ONEDRIVE_HOST": "${user_config.onedrive_host}",
         "TEAMS_TOKEN_FILE": "${user_config.token_file}",
         "TEAMS_SUBSTRATE_TOKEN_FILE": "${user_config.substrate_token_file}",
         "TEAMS_SHAREPOINT_TOKEN_FILE": "${user_config.sharepoint_token_file}",
@@ -117,6 +119,18 @@
       "type": "string",
       "title": "Open sign-in tab (optional)",
       "description": "Optional. Set to false to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for, the file's link opens in Chrome once so the browser signs in there, then the download is retried. The tab is left open.",
+      "required": false
+    },
+    "upload_dirs": {
+      "type": "string",
+      "title": "Attachment folders (optional)",
+      "description": "Optional. Folders (separated by ':' on macOS/Linux, ';' on Windows) that teams_send_message / teams_edit_message may attach local files from. Defaults to your home folder; hidden files and folders are refused either way.",
+      "required": false
+    },
+    "onedrive_host": {
+      "type": "string",
+      "title": "OneDrive host (optional)",
+      "description": "Optional. Your OneDrive host (e.g. contoso-my.sharepoint.com), where attachments sent in chats are uploaded. Defaults to the OneDrive host of a SharePoint host the server already knows (one a shared file was fetched from).",
       "required": false
     },
     "token_file": {
@@ -218,11 +232,15 @@
     },
     {
       "name": "teams_send_message",
-      "description": "Post a message (plain text or Markdown, with quote-replies, @mentions and emoji) to any chat or channel — asks you to confirm first"
+      "description": "Post a message (plain text or Markdown, with quote-replies, @mentions, emoji and attached files) to any chat or channel — asks you to confirm first"
     },
     {
       "name": "teams_edit_message",
-      "description": "Replace the text of one of your own messages (plain text or Markdown) — asks you to confirm first"
+      "description": "Replace the text of one of your own messages (plain text or Markdown), optionally adding attached files — asks you to confirm first"
+    },
+    {
+      "name": "teams_upload_slots",
+      "description": "Get signed upload URLs for files to attach to a message on the hosted connector (writes nothing to Teams)"
     },
     {
       "name": "teams_delete_message",

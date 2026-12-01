@@ -62,6 +62,9 @@ async function downloadViaBrowserLazily(objectUrl: string, env: NodeJS.ProcessEn
 /** Per-request deadline, covering the body read. */
 const REQUEST_TIMEOUT_MS = 60_000;
 
+/** Per-request deadline for an upload request (a whole small file rides in one). */
+const UPLOAD_TIMEOUT_MS = 120_000;
+
 /** Sentinel: the browser `download` capability is declared but not yet granted in the bridge. */
 const GRANT_NEEDED = Symbol('download-grant-needed');
 
@@ -498,6 +501,73 @@ export class SharePointClient {
     // fallback: sharepointIds route — the proven shares route above has not 404'd
     // in testing; the documented driveId/siteId/listItemUniqueId addressing stays
     // out until a real 404 warrants it (plan Task 3, optional).
+  }
+
+  /**
+   * One authed SharePoint request, for the attachment upload (`file-upload.ts`):
+   * the URL must be https on a concrete `*.sharepoint.com` host (the bearer goes
+   * nowhere else), a redirect is an error rather than a hop that carries the
+   * bearer, and a 401 re-captures once and replays once (`withAuth`). Returns
+   * the status and the body text; the caller maps the status.
+   */
+  async spRequest(
+    url: string,
+    init: { method: string; headers?: Record<string, string>; body?: Uint8Array | string },
+  ): Promise<{ status: number; body: string }> {
+    this.#requireConfigured();
+    let target: URL;
+    try {
+      target = new URL(url);
+    } catch {
+      throw new McpToolError('Refusing a SharePoint request whose address is not a URL.', { kind: 'unknown' });
+    }
+    const { isSharePointHost, captureHostFor } = await import('./sharepoint-auth.js');
+    if (target.protocol !== 'https:' || !isSharePointHost(target.hostname)) {
+      throw new McpToolError(`Refusing to send the SharePoint token to ${target.protocol}//${target.hostname}.`, {
+        kind: 'unknown',
+        hint: 'Only https *.sharepoint.com tenant hosts are called.',
+      });
+    }
+    this.#fileCaptureHost = captureHostFor(target.hostname);
+    let body = '';
+    const res = await this.#tokens().withAuth(async (token) => {
+      const r = await reachable(url, () =>
+        fetchBounded(
+          url,
+          {
+            method: init.method,
+            headers: { accept: 'application/json', ...init.headers, authorization: `Bearer ${token}` },
+            ...(init.body !== undefined ? { body: init.body as BodyInit } : {}),
+            redirect: 'error',
+          },
+          { read: 'text', service: 'SharePoint', timeoutMs: UPLOAD_TIMEOUT_MS, fetchImpl: this.#fetchImpl },
+        ),
+      );
+      body = r.body;
+      return r.res;
+    });
+    return { status: res.status, body };
+  }
+
+  /**
+   * The delegated scopes (`scp`) of the SharePoint token, for an error that
+   * names what a refused write needed; `undefined` when the token is not a
+   * JWT carrying them. Captures a token if none is held.
+   */
+  async grantedScopes(): Promise<string | undefined> {
+    this.#requireConfigured();
+    if (this.#fileCaptureHost === '') {
+      const { captureHostFor } = await import('./sharepoint-auth.js');
+      const known = this.#knownHosts();
+      if (known.length > 0) this.#fileCaptureHost = captureHostFor(known[0]);
+    }
+    const token = await this.#tokens().getAccessToken();
+    try {
+      const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as { scp?: unknown };
+      return typeof claims.scp === 'string' && claims.scp !== '' ? claims.scp : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   #requireConfigured(): void {

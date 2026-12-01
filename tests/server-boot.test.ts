@@ -96,6 +96,7 @@ describe('built server boots', () => {
         'teams_rename_chat',
         'teams_search_messages',
         'teams_send_message',
+        'teams_upload_slots',
       ]);
     },
     60_000,
