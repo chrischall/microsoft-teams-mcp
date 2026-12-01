@@ -43,6 +43,7 @@ const EXPECTED_INTENT: Record<string, string> = {
   teams_mark_read: 'change',
   teams_edit_message: 'change',
   teams_delete_message: 'change',
+  teams_upload_slots: 'other',
 };
 
 const served = async () => (await servedTools()) as unknown as Listed[];

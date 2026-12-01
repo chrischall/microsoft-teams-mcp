@@ -49,6 +49,9 @@ import {
   UNTRUSTED_DESCRIPTION_SUFFIX,
 } from './untrusted.js';
 import { workMeta } from './hints.js';
+import { attachmentsParam } from '../attachments.js';
+import { attachmentResult, deliverAttachments, planAttachments, type AttachOptions } from './attach.js';
+import { filesProperty } from '../file-upload.js';
 import { resolveTimeZone } from './timezone.js';
 
 const TOOL = 'teams_send_message';
@@ -258,7 +261,10 @@ function unconfirmedPost(conversation: Target) {
     });
 }
 
-export function registerSendTools(server: McpServer, { chatsvc }: Pick<TeamsDeps, 'chatsvc'>): void {
+export function registerSendTools(
+  server: McpServer,
+  { chatsvc, ...attach }: Pick<TeamsDeps, 'chatsvc'> & AttachOptions,
+): void {
   server.registerTool(
     TOOL,
     {
@@ -283,10 +289,16 @@ export function registerSendTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         'use it to try this tool without anyone else seeing; other 48: system conversations are refused. ' +
         'Everyone in the conversation sees the post. The result says whether the post was found again by ' +
         'reading the conversation back (verified); status "unknown" means Teams did not confirm it — check ' +
-        'the conversation before retrying. ' +
+        'the conversation before retrying. attachments sends files with the message (any type, up to 10, each at most ' +
+        '100 MiB): in a chat they are uploaded to your OneDrive "Microsoft Teams Chat Files" folder and shared (view) with ' +
+        'the chat\'s members; in a channel, to the channel\'s folder of the team\'s SharePoint "Shared Documents". They show ' +
+        'as file cards, as when Teams sends a file; text may then be left out. A file that cannot be uploaded or shared ' +
+        'stops the send — the message is never posted without its files. ' +
         CONFIRM_FLOW_SENTENCE +
         ' The preview shows the conversation and exactly what would be posted, says in plain words what ' +
-        'is quoted (quoting: the sender, time and text, or "none"), and warns when reply_to is set. ' +
+        'is quoted (quoting: the sender, time and text, or "none"), warns when reply_to is set, and lists each attached ' +
+        'file (name, size, type, SHA-256, destination) and who gets access; nothing is uploaded until it is confirmed, and ' +
+        'a file that changed in between is refused. ' +
         CONFIRM_INJECTION_RULE +
         UNTRUSTED_DESCRIPTION_SUFFIX,
       annotations: toolAnnotations({ readOnly: false, destructive: true, idempotent: false, openWorld: true }),
@@ -302,8 +314,13 @@ export function registerSendTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         text: z
           .string()
           .min(1)
-          .describe('The message: plain text (newlines kept, :key: shortcodes become emoji), or Markdown with format "markdown".'),
+          .optional()
+          .describe(
+            'The message: plain text (newlines kept, :key: shortcodes become emoji), or Markdown with format "markdown". ' +
+              'May be left out only when attachments are given.',
+          ),
         format: formatParam,
+        attachments: attachmentsParam,
         reply_to: z
           .string()
           .min(1)
@@ -317,10 +334,16 @@ export function registerSendTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         confirmToken: confirmTokenParam,
       },
     },
-    async ({ conversation, text, format = 'text', reply_to, quote, mentions, confirmToken }, ctx) => {
+    async ({ conversation, text: givenText, format = 'text', attachments, reply_to, quote, mentions, confirmToken }, ctx) => {
       try {
+        if ((givenText === undefined || givenText === '') && (attachments === undefined || attachments.length === 0)) {
+          throw new McpToolError('Pass text or attachments (or both): there is nothing to send.', { kind: 'unknown' });
+        }
+        const text = givenText ?? '';
         const [me, meName] = await Promise.all([chatsvc.meMri(), chatsvc.meDisplayName()]);
         const target = await resolveTarget(chatsvc, conversation, me);
+        // Every file is read, vetted and hashed on BOTH calls; nothing is uploaded here.
+        const plan = attachments !== undefined ? await planAttachments(chatsvc, attach, target, attachments, me) : undefined;
         const inChannel = target.kind === 'channel';
 
         // In a chat there is no thread to reply under, so reply_to means "quote this".
@@ -339,11 +362,14 @@ export function registerSendTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         if (inChannel && reply_to !== undefined) await threadRoot(chatsvc, target.id, reply_to, me);
         const q = quoteId !== undefined ? await quoted(chatsvc, target.id, quoteId) : undefined;
         const people = await resolveMentions(chatsvc, target.id, mentions ?? []);
-        const rendered = renderMessageHtml(
-          text,
-          people.map((p) => p.target),
-          format,
-        );
+        const rendered =
+          text === '' && people.length === 0
+            ? { html: '', mentions: [] as ReturnType<typeof renderMessageHtml>['mentions'] }
+            : renderMessageHtml(
+                text,
+                people.map((p) => p.target),
+                format,
+              );
         const content = (q ? quoteHtml(q) : '') + rendered.html;
         const quoting = quotingLine(q);
         // reply_to is easy to pass by reflex; it changes what is posted, so the preview says so.
@@ -375,7 +401,8 @@ export function registerSendTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
           summary:
             `Post a message to ${target.kind} ${JSON.stringify(target.title)}` +
             (q ? `, quoting ${JSON.stringify(q.senderName)}` : ', no quote') +
-            (inChannel && reply_to !== undefined ? `, in the thread under ${reply_to}` : ''),
+            (inChannel && reply_to !== undefined ? `, in the thread under ${reply_to}` : '') +
+            (plan ? `, with ${plan.files.length} attached file${plan.files.length === 1 ? '' : 's'}` : ''),
           // The signed-in user, so an approval minted under one account never posts as another.
           account: me,
           target: postTo,
@@ -404,11 +431,18 @@ export function registerSendTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
             ...(q
               ? { quoted_message: untrustedField({ id: q.id, sender: q.senderName, preview: clipText(q.text, PREVIEW_CHARS) }) }
               : {}),
-            note: 'clientmessageid and the timestamps are filled in when the message is posted.',
+            ...(plan ? plan.preview : {}),
+            note:
+              'clientmessageid and the timestamps are filled in when the message is posted' +
+              (plan ? '; properties.files is filled with the file cards once the files are uploaded.' : '.'),
           },
           confirmToken,
         });
         if (gate) return gate;
+
+        // Confirmed: upload and share every file first. Any failure throws, so
+        // the message is never posted without its files.
+        const uploaded = plan ? await deliverAttachments(attach, plan) : [];
 
         const clientmessageid = newClientMessageId();
         const body = buildSendBody({
@@ -419,6 +453,7 @@ export function registerSendTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
           clientmessageid,
           now: new Date(),
           ...properties,
+          ...(uploaded.length > 0 ? { files: filesProperty(uploaded) } : {}),
         });
         const sent = await writeOrUnknown(() => chatsvc.sendMessage(postTo, body), unconfirmedPost(target));
         if (!sent.ok) return sent.result;
@@ -434,10 +469,12 @@ export function registerSendTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         }
         const verified = found !== undefined;
         const message_id = sent.value.id ?? found;
+        const files = plan ? await attachmentResult(plan, uploaded) : {};
         return untrustedResult({
           status: 'sent',
           conversation: target,
           ...(message_id !== undefined ? { message_id } : {}),
+          ...files,
           verified,
           ...(verified
             ? {}

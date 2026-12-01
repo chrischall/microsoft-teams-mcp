@@ -140,6 +140,7 @@ const ENV = [
   'TEAMS_CHATSVC_REGION',
   'TEAMS_DISABLE_FETCHPROXY',
   'TEAMS_MCPS_REGION',
+  'TEAMS_ONEDRIVE_HOST',
   'TEAMS_OPEN_SIGNIN_TAB',
   'TEAMS_OUTPUT_DIR',
   'TEAMS_RECAP_TOKEN_FILE',
@@ -148,6 +149,7 @@ const ENV = [
   'TEAMS_TIME_ZONE',
   'TEAMS_TOKEN_CACHE',
   'TEAMS_TOKEN_FILE',
+  'TEAMS_UPLOAD_DIRS',
   'TEAMS_WS_PORT',
 ];
 
@@ -211,6 +213,7 @@ describe('manifest tool roster', () => {
       'teams_rename_chat',
       'teams_search_messages',
       'teams_send_message',
+      'teams_upload_slots',
     ]);
   });
 });

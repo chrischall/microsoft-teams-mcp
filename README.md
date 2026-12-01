@@ -245,6 +245,8 @@ Everything is optional — by default the token is captured from your browser.
 | `TEAMS_CAPTURE_TIMEOUT` | Seconds to wait for the Teams tab to issue a chat-service request. Defaults to `30`. The bridge deadline is derived from it (window + 15s). |
 | `TEAMS_TOKEN_CACHE` | `false` to keep the captured token in memory only. Defaults to on. |
 | `TEAMS_OPEN_SIGNIN_TAB` | `false` to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for (it gets SharePoint's sign-in page), the file's link opens in Chrome once per host so the browser signs in there, and the download is retried for up to 30s. The tab is left open. Local installs only. |
+| `TEAMS_UPLOAD_DIRS` | Folders (separated by `:`; `;` on Windows) that `attachments` may read local files from. Defaults to your home folder. Hidden files and folders, directories and symlinks are refused either way. Local installs only. |
+| `TEAMS_ONEDRIVE_HOST` | Your OneDrive host (e.g. `contoso-my.sharepoint.com`), where files attached in a chat are uploaded. Defaults to the OneDrive host of a SharePoint host the server already knows (one a shared file was fetched from); set it if a send says it cannot tell which OneDrive to use. |
 | `TEAMS_TOKEN_FILE` | Where the captured token is cached. Defaults to `~/.microsoft-teams-mcp/token.json`. |
 | `TEAMS_RECAP_TOKEN_FILE` | Where the captured meeting-recap token is cached. Defaults to `~/.microsoft-teams-mcp/recap-token.json`. `TEAMS_TOKEN_CACHE=false` keeps it in memory too. |
 | `TEAMS_MCPS_REGION` | The region in the meeting-recap API path (`teams.cloud.microsoft/api/mcps/<region>`). Defaults to `us`. |
@@ -706,6 +708,31 @@ Everything is optional — by default the token is captured from your browser.
   conversation's recent senders (an ambiguous name is refused with the
   candidates). The result says whether the post was found again by reading
   the conversation back (`verified`).
+  `attachments` sends files with the message — up to 10, each at most
+  100 MiB, any type — and `text` may then be left out. Each item is exactly
+  one of `{ path }` (a local file: absolute or `~/…`, inside your home
+  folder or a `TEAMS_UPLOAD_DIRS` folder; directories, hidden files and
+  symlinks are refused; refused on the hosted connector), `{ blobKey }`
+  (the hosted connector: from `teams_upload_slots`) or `{ inline:
+  { filename, contentBase64, mimeType? } }` (small files), each with an
+  optional `name` to show. In a chat the files go to your OneDrive's
+  "Microsoft Teams Chat Files" folder (the one Teams uses), shared with the
+  chat's members (view access, no email); in the self-chat they are shared
+  with no one. In a channel they go to the channel's folder of the team's
+  SharePoint "Shared Documents" — refused, before anything is uploaded,
+  when the channel's details do not name the team's site. They are posted
+  as file cards, as the Teams client does. The preview lists each file's
+  name, size, type, SHA-256, where it goes and who gets access; nothing is
+  uploaded until you confirm, and a file that changed since the preview is
+  refused. A file over the limit is refused before anything is sent; files
+  over 4 MiB go up through an upload session. An upload or share that fails
+  stops the send — the message is never posted without its files — and the
+  error names the permission SharePoint wanted (and any file already
+  uploaded). The result gives the message id and each file's name, size and
+  link. Verified live (2026-12-01) in the self-chat and a 1:1 chat: the
+  OneDrive upload (single request and upload session), sharing with the
+  other member, and the file cards. Channel attachments are not yet verified
+  live (`scripts/manual-send-attachment.mjs` exercises `48:notes`).
 - `teams_edit_message` — replace the text of one of your own messages:
   `conversation`, `message_id` (one you sent — someone else's, a deleted
   message or a system event is refused before any preview), `text`, and
@@ -713,7 +740,14 @@ Everything is optional — by default the token is captured from your browser.
   quote. The preview shows the current text, the new text and the exact HTML
   that will replace it; text that renders exactly as the message already
   does, mentioning the same people, changes nothing (`status: "unchanged"`). The message is read back to
-  verify the edit (`verified`).
+  verify the edit (`verified`). `attachments` (as for `teams_send_message`)
+  adds files to the message, beside any it already carries.
+- `teams_upload_slots` — the hosted connector's way to attach a file: for
+  each `{ filename, mimeType? }` it returns a signed `uploadUrl` (and a
+  ready `curl`) to PUT the file to, and a `blobKey` to pass as an attachment
+  to `teams_send_message` / `teams_edit_message`. The upload is deleted once
+  the message is sent. Writes nothing to Teams; refused on a local install
+  (pass `path` there).
 - `teams_delete_message` — delete one of your own messages: `conversation`
   and `message_id` (one you sent — someone else's or a system event is
   refused before any preview). One already deleted is reported as

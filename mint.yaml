@@ -67,6 +67,14 @@ env:
     help: >-
       Set to 'false' to never open a shared file's link in a browser tab when
       the browser has no session on its SharePoint host. Defaults to true.
+  - name: TEAMS_UPLOAD_DIRS
+    required: false
+    help: >-
+      Folders (separated by ':' on macOS/Linux, ';' on Windows) that teams_send_message / teams_edit_message may attach local files from. Defaults to your home folder; hidden files and folders are refused either way.
+  - name: TEAMS_ONEDRIVE_HOST
+    required: false
+    help: >-
+      Your OneDrive host (e.g. contoso-my.sharepoint.com), where attachments sent in chats are uploaded. Defaults to the OneDrive host of a SharePoint host the server already knows (one a shared file was fetched from).
   - name: TEAMS_TOKEN_FILE
     required: false
     help: >-

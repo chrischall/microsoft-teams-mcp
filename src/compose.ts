@@ -366,6 +366,8 @@ export interface SendBodyInput {
   mentions?: string;
   /** From {@link qtdMsgsProperty}; omitted when absent. */
   qtdMsgs?: string;
+  /** File cards, from `filesProperty` (`file-upload.ts`); `"[]"` when absent. */
+  files?: string;
 }
 
 export type SendBody = ReturnType<typeof buildSendBody>;
@@ -402,7 +404,7 @@ export function buildSendBody(i: SendBodyInput) {
       links: '[]',
       mentions: i.mentions ?? '[]',
       onbehalfof: null,
-      files: '[]',
+      files: i.files ?? '[]',
       policyViolation: null,
       formatVariant: 'TEAMS',
       ...(i.qtdMsgs !== undefined ? { qtdMsgs: i.qtdMsgs } : {}),

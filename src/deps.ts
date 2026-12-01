@@ -16,16 +16,25 @@
  * - `recap` — the meeting-recap client `teams_get_meeting_recap` reads Teams'
  *   Recap tab through (a fourth token, captured on demand when a Recap tab opens).
  *
+ * - `files` — the attachment uploader `teams_send_message` / `teams_edit_message`
+ *   use: the SharePoint token again, for writes.
+ *
  * Registrars take a `Pick` of what they actually use, so tests stub only that.
  */
 import type { ChatServiceClient } from './chatsvc.js';
 import type { SharePointClient } from './sharepoint.js';
 import type { SubstrateSearch } from './substrate.js';
 import type { RecapReader } from './recap.js';
+import type { AttachmentUploader } from './file-upload.js';
 
 export interface TeamsDeps {
   chatsvc: ChatServiceClient;
   sharepoint: SharePointClient;
   substrate: SubstrateSearch;
   recap: RecapReader;
+  /**
+   * Uploads a message's attached files to OneDrive / the channel's SharePoint
+   * folder and shares them (`file-upload.ts`), through `sharepoint`'s token.
+   */
+  files: AttachmentUploader;
 }
