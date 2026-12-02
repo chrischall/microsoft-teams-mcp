@@ -23,6 +23,7 @@ import { registerExportTools } from '../src/tools/export.js';
 import { registerTranscriptTools } from '../src/tools/transcript.js';
 import { registerRecapTools } from '../src/tools/recap.js';
 import { registerUploadSlotTools } from '../src/tools/upload-slots.js';
+import { registerProfileTools } from '../src/tools/profile.js';
 import type { AttachmentUploader } from '../src/file-upload.js';
 
 export async function servedTools() {
@@ -57,6 +58,7 @@ export async function servedTools() {
     registerExportTools(server, deps);
     registerTranscriptTools(server, deps);
     registerRecapTools(server, deps);
+    registerProfileTools(server, deps);
     registerUploadSlotTools(server);
   });
   try {

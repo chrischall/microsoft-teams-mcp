@@ -483,10 +483,13 @@ describe('teams_list_messages', () => {
       'from',
       'limit',
       'mark_read',
+      'sender_email',
       'since',
       'tz',
       'unread_only',
     ]);
+    expect(tool.description).toMatch(/senderMri/);
+    expect(tool.description).toMatch(/sender_email/);
     expect(tool.description).toMatch(/time_local/);
     expect(tool.description).toMatch(/TEAMS_TIME_ZONE/);
   });

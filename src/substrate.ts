@@ -66,6 +66,14 @@
  *     `PublicDistributionList` — only the first can be a chat member.
  *   - The v2 query endpoint with `EntityType: "People"` is a 400: not used.
  *
+ * The same suggestions are `teams_get_profile`'s profile cards
+ * (`profile.ts`) and `sender_email`'s addresses (`sender-email.ts`). Besides
+ * the fields above, the live sample carried `OfficeLocation` and `ImAddress`
+ * (`sip:<address>`, the card's chat address); `CompanyName`, `City` (or a
+ * `PostalAddresses[].City`) and `Manager` are read when present but were NOT
+ * seen live — the Teams card takes those from the Loki/Delve profile service,
+ * which this server does not call (another host, another token).
+ *
  * As with the other clients, the bridge is touched only to capture the token
  * (`substrate-auth.ts`); every request is a plain Node `fetch`.
  */
@@ -152,6 +160,16 @@ export interface DirectoryPerson {
   upn?: string;
   jobTitle?: string;
   department?: string;
+  /** `CompanyName`. */
+  company?: string;
+  /** `OfficeLocation` — the "office" line of the Teams profile card. */
+  officeLocation?: string;
+  /** `City`, else the first postal address's city. Not in the live sample (2026-11-09): read when present. */
+  city?: string;
+  /** `ImAddress` without its `sip:` prefix — the card's chat address. */
+  chatAddress?: string;
+  /** `Manager`, when a suggestion carries one (none did in the live sample): read when present. */
+  manager?: { displayName?: string; email?: string };
 }
 
 /**
@@ -331,6 +349,11 @@ function mapSuggestion(raw: unknown): DirectoryPerson | undefined {
   const name = str(r.DisplayName)?.trim() ?? email ?? upn ?? mri;
   const jobTitle = str(r.JobTitle);
   const department = str(r.Department);
+  const company = str(r.CompanyName);
+  const officeLocation = str(r.OfficeLocation);
+  const city = str(r.City) ?? postalCity(r.PostalAddresses);
+  const chatAddress = str(r.ImAddress)?.trim().replace(/^sip:/i, '');
+  const manager = managerOf(r.Manager);
   return {
     mri,
     name,
@@ -338,7 +361,33 @@ function mapSuggestion(raw: unknown): DirectoryPerson | undefined {
     ...(upn !== undefined ? { upn } : {}),
     ...(jobTitle !== undefined ? { jobTitle } : {}),
     ...(department !== undefined ? { department } : {}),
+    ...(company !== undefined ? { company } : {}),
+    ...(officeLocation !== undefined ? { officeLocation } : {}),
+    ...(city !== undefined ? { city } : {}),
+    ...(chatAddress ? { chatAddress } : {}),
+    ...(manager !== undefined ? { manager } : {}),
   };
+}
+
+/** The first city among a suggestion's postal addresses, if any. */
+function postalCity(v: unknown): string | undefined {
+  if (!Array.isArray(v)) return undefined;
+  return v.map((a) => str(obj(a)?.City)).find((c) => c !== undefined);
+}
+
+/** A manager given as a bare name, or as a person object (`DisplayName`/`Name`, `EmailAddresses`/`EmailAddress`). */
+function managerOf(v: unknown): DirectoryPerson['manager'] {
+  const name = str(v);
+  if (name !== undefined) return { displayName: name.trim() };
+  const m = obj(v);
+  if (m === undefined) return undefined;
+  const displayName = str(m.DisplayName) ?? str(m.Name);
+  const email =
+    (Array.isArray(m.EmailAddresses) ? m.EmailAddresses.map(str).find((e) => e !== undefined) : undefined) ??
+    str(m.EmailAddress) ??
+    str(m.UserPrincipalName);
+  if (displayName === undefined && email === undefined) return undefined;
+  return { ...(displayName !== undefined ? { displayName } : {}), ...(email !== undefined ? { email } : {}) };
 }
 
 /** Parse a suggestions response into the people who can be chat members, one per MRI. Never throws on shape. */

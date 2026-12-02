@@ -25,6 +25,7 @@ import { registerExportTools } from './tools/export.js';
 import { registerTranscriptTools } from './tools/transcript.js';
 import { registerRecapTools } from './tools/recap.js';
 import { registerUploadSlotTools } from './tools/upload-slots.js';
+import { registerProfileTools } from './tools/profile.js';
 import { SharePointUploader } from './file-upload.js';
 
 loadDotenvSafely();
@@ -73,6 +74,7 @@ await runMcp({
     registerExportTools,
     registerTranscriptTools,
     registerRecapTools,
+    registerProfileTools,
     registerUploadSlotTools,
     registerHealthcheckTool,
   ],

@@ -86,6 +86,8 @@ import { conversationName, enrichTitles } from './titles.js';
 import { resolveTimeZone, tzArg } from './timezone.js';
 import { untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
 import { workMeta } from './hints.js';
+import { assertSenderEmail, SENDER_EMAIL_DESCRIPTION, senderEmailArg, senderEmailReport } from './sender-email-arg.js';
+import { withSenderEmails, type SenderEmails } from '../sender-email.js';
 
 export const EXPORT_SERVER_NAME = 'microsoft-teams-mcp';
 export const EXPORT_OUTPUT_ENV = 'TEAMS_OUTPUT_DIR';
@@ -151,6 +153,7 @@ const storedArgs = z
     until: isoTimeArg('until'),
     format: z.enum(EXPORT_FORMATS),
     attachments: z.boolean().optional(),
+    sender_email: z.boolean().optional(),
     tz: tzArg,
   })
   .strict();
@@ -293,6 +296,7 @@ interface ExportInput {
   until?: string;
   format?: ExportFormat;
   attachments?: boolean;
+  sender_email?: boolean;
   dest?: string;
   cursor?: string;
   max_items?: number;
@@ -301,10 +305,10 @@ interface ExportInput {
 }
 
 /** Arguments that start an export, which a cursor already carries. */
-const STARTING_ARGS = ['conversations', 'kinds', 'since', 'until', 'format', 'attachments', 'dest', 'tz'] as const;
+const STARTING_ARGS = ['conversations', 'kinds', 'since', 'until', 'format', 'attachments', 'sender_email', 'dest', 'tz'] as const;
 
 async function runExport(
-  { chatsvc, sharepoint }: Pick<TeamsDeps, 'chatsvc' | 'sharepoint'>,
+  { chatsvc, sharepoint, substrate }: ExportDeps,
   input: ExportInput,
   opts: ExportToolOptions,
 ) {
@@ -329,6 +333,7 @@ async function runExport(
     ...(input.until !== undefined ? { until: input.until } : {}),
     format: input.format ?? 'jsonl',
     ...(input.attachments === true ? { attachments: true } : {}),
+    ...(input.sender_email === true ? { sender_email: true } : {}),
     ...(input.tz !== undefined ? { tz: input.tz } : {}),
   };
   const since = args.since !== undefined ? parseIsoTime(args.since) : undefined;
@@ -337,6 +342,9 @@ async function runExport(
     throw new McpToolError('since is after until.', { hint: 'Pass a since at or before until.' });
   }
   const timeZone = resolveTimeZone(args.tz);
+  assertSenderEmail(args.sender_email, 'full', substrate);
+  /** What looking up sender emails could not do, across the conversations exported. */
+  const senderEmails: Omit<SenderEmails, 'emails'> = {};
   const maxItems = input.max_items ?? DEFAULT_MAX_ITEMS;
   const budgetMs = (input.budget_seconds ?? DEFAULT_BUDGET_SECONDS) * 1000;
 
@@ -480,6 +488,12 @@ async function runExport(
     }
     if (page.length > 0) {
       const normalised = page.map((m) => normaliseMessage(m, me, { timeZone }));
+      // After one directory failure the rest of this call goes without, rather than failing again per conversation.
+      if (args.sender_email === true && substrate !== undefined && senderEmails.error === undefined) {
+        const r = await withSenderEmails(substrate, normalised);
+        if (r.error !== undefined) senderEmails.error = r.error;
+        if (r.unresolved !== undefined) senderEmails.unresolved = (senderEmails.unresolved ?? 0) + r.unresolved;
+      }
       let messages: ExportMessage[] = normalised;
       if (args.attachments === true) {
         const got = await exportAttachments({ chatsvc, sharepoint }, sink, shortId(id), id, normalised);
@@ -591,12 +605,16 @@ async function runExport(
     ...(cursor !== undefined ? { cursor } : {}),
     ...(errors.length > 0 ? { errors: errors.slice(0, RESULT_ERRORS_CAP) } : {}),
     ...(errors.length > RESULT_ERRORS_CAP ? { errors_truncated: errors.length - RESULT_ERRORS_CAP } : {}),
+    ...senderEmailReport(senderEmails),
   });
 }
 
+/** The export's clients; `substrate` (the directory) only for `sender_email`. */
+type ExportDeps = Pick<TeamsDeps, 'chatsvc' | 'sharepoint'> & Partial<Pick<TeamsDeps, 'substrate'>>;
+
 export function registerExportTools(
   server: McpServer,
-  deps: Pick<TeamsDeps, 'chatsvc' | 'sharepoint'>,
+  deps: ExportDeps,
   opts: ExportToolOptions = {},
 ): void {
   server.registerTool(
@@ -627,7 +645,9 @@ export function registerExportTools(
         'With attachments true, inline images and shared files (up to 25 MB) are saved under ' +
         'attachments/<conversation>/<message id>-<name> and each message\'s record lists them by that path ' +
         'relative to the export folder; one that cannot be fetched (a SharePoint file the account cannot ' +
-        'open, no token yet, too large) is listed as skipped with the reason, never failing the export.' +
+        'open, no token yet, too large) is listed as skipped with the reason, never failing the export. ' +
+        'Every JSONL record carries senderMri (the sender\'s MRI).' +
+        SENDER_EMAIL_DESCRIPTION +
         UNTRUSTED_DESCRIPTION_SUFFIX,
       annotations: toolAnnotations({ readOnly: true, openWorld: true }),
       _meta: workMeta('other', { aliases: ['export', 'save the chat', 'chat history'] }),
@@ -658,6 +678,7 @@ export function registerExportTools(
               'attachments/<conversation>/<message id>-<name>; each record lists them with that relative path, ' +
               'or skipped and why. Default false.',
           ),
+        sender_email: senderEmailArg,
         dest: z
           .string()
           .min(1)

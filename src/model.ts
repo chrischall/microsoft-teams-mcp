@@ -96,6 +96,13 @@ export interface NormalisedMessage {
   /** `time` in the caller's IANA time zone, ISO 8601 with its offset; only when one was asked for. */
   time_local?: string;
   sender: string;
+  /** The sender's MRI (`8:orgid:<oid>`, `28:<bot>`), from the end of the message's `from` URL; absent when it has none. */
+  senderMri?: string;
+  /**
+   * The sender's email, only when asked for (`sender_email`) and the directory
+   * names exactly that MRI (`sender-email.ts`); never set by normalising.
+   */
+  senderEmail?: string;
   fromMe: boolean;
   text: string;
   /**
@@ -606,6 +613,7 @@ export function normaliseMessage(m: RawMessage, meMri: string, opts: NormaliseOp
     time,
     ...(timeLocal !== undefined ? { time_local: timeLocal } : {}),
     sender: nonEmpty(m.imdisplayname) ?? mri ?? 'unknown',
+    ...(mri !== undefined ? { senderMri: mri } : {}),
     fromMe: mri !== undefined && mri === meMri,
     text: htmlToText(content),
     ...(contentHtml !== undefined ? { content_html: contentHtml } : {}),

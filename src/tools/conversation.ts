@@ -59,6 +59,8 @@ import {
   type MarkSkip,
 } from './markread.js';
 import { workMeta } from './hints.js';
+import { assertSenderEmail, SENDER_EMAIL_DESCRIPTION, senderEmailArg, senderEmailReport } from './sender-email-arg.js';
+import { withSenderEmails } from '../sender-email.js';
 
 const MAX_MESSAGES = 500;
 
@@ -451,7 +453,10 @@ async function readMany(
   return { reads: results, errors };
 }
 
-export function registerConversationTools(server: McpServer, { chatsvc }: Pick<TeamsDeps, 'chatsvc'>): void {
+export function registerConversationTools(
+  server: McpServer,
+  { chatsvc, substrate }: Pick<TeamsDeps, 'chatsvc'> & Partial<Pick<TeamsDeps, 'substrate'>>,
+): void {
   server.registerTool(
     'teams_list_messages',
     {
@@ -461,6 +466,7 @@ export function registerConversationTools(server: McpServer, { chatsvc }: Pick<T
         'teams_list_conversations / teams_list_channels) or by name, without opening it in ' +
         'Teams. "48:notes" (or the name "notes" / "self") is the user\'s own notes self-chat. Messages come oldest first, each with id, time (UTC, ISO 8601), sender, fromMe, ' +
         'text (never truncated; table cells separated by " | "; lists numbered or bulleted), subject, edited/deleted flags and attachments; ' +
+        'senderMri (the sender\'s MRI, 8:orgid:…, to pass to teams_get_profile), ' +
         'a formatted message also carries content_html (its body as sanitised HTML: bold, lists, links, code, quotes, mentions), ' +
         'mentions ([{mri, displayName}], who was @mentioned) and links ([{href, text}]), each absent when there is none; ' +
         'a channel is returned as threads, ' +
@@ -501,6 +507,7 @@ export function registerConversationTools(server: McpServer, { chatsvc }: Pick<T
         'with id, title, kind, team, lastActivity and match_reason), hint} and no messages — read again ' +
         'with one candidate\'s id. ' +
         TIME_ZONE_DESCRIPTION +
+        SENDER_EMAIL_DESCRIPTION +
         UNTRUSTED_DESCRIPTION_SUFFIX,
       // A write only with mark_read, but a write: it moves the user's read marker (never backwards, so a repeat is a no-op).
       annotations: toolAnnotations({ readOnly: false, destructive: false, idempotent: true, openWorld: true }),
@@ -524,12 +531,14 @@ export function registerConversationTools(server: McpServer, { chatsvc }: Pick<T
         tz: tzArg,
         format: formatArg,
         mark_read: markReadArg,
+        sender_email: senderEmailArg,
         confirmToken: confirmTokenParam,
       },
     },
-    async ({ conversation, unread_only, since, after_message_id, from, limit, tz, format, mark_read, confirmToken }, ctx) => {
+    async ({ conversation, unread_only, since, after_message_id, from, limit, tz, format, mark_read, sender_email, confirmToken }, ctx) => {
       try {
         assertMarkReadFormat(mark_read, format);
+        assertSenderEmail(sender_email, format, substrate);
         if (from !== undefined) {
           const clash = since !== undefined ? 'since' : after_message_id !== undefined ? 'after_message_id' : mark_read ? 'mark_read' : undefined;
           if (clash !== undefined) {
@@ -588,14 +597,16 @@ export function registerConversationTools(server: McpServer, { chatsvc }: Pick<T
               },
         );
 
+        const senders = sender_email && substrate !== undefined ? senderEmailReport(await withSenderEmails(substrate, results)) : {};
         if (Array.isArray(conversation)) {
           return untrustedResult({
             conversations: results,
             ...(many.errors.length > 0 ? { errors: many.errors } : {}),
+            ...senders,
             fetched_at,
           });
         }
-        return untrustedResult({ ...results[0], fetched_at });
+        return untrustedResult({ ...results[0], ...senders, fetched_at });
       } catch (err) {
         // A read can safely hand back the candidates; the write tools keep refusing.
         if (err instanceof AmbiguousConversationError) return untrustedResult(ambiguousResult(err));
