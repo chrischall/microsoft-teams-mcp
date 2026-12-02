@@ -30,6 +30,7 @@
  */
 import { captureBearerHeader } from '@chrischall/mcp-utils/fetchproxy';
 import { captureWindowMs } from './capture-window.js';
+import { whileWaitingGuidance } from './capture-feedback.js';
 import { bridgeScopedTransport, getWsPort } from './auth-fetchproxy.js';
 import { BRIDGE_TRUST_DOMAINS, SUBSTRATE_CAPTURE_DECL } from './bridge-scope.js';
 import { PACKAGE_NAME, VERSION } from './version.js';
@@ -48,23 +49,26 @@ export const SUBSTRATE_TRUST_DOMAINS = [...BRIDGE_TRUST_DOMAINS];
  * Capture a Substrate search token from the user's signed-in Teams tab.
  * Returns the bare token (no `Bearer ` prefix).
  */
-export async function captureSubstrateTokenViaFetchproxy(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+export async function captureSubstrateTokenViaFetchproxy(
+  env: NodeJS.ProcessEnv = process.env,
+  windowMs: number = captureWindowMs(env),
+): Promise<string> {
   return captureBearerHeader({
     // Same verb set and, through `bridgeScopedTransport`, the same declared
     // scope as the other two captures; only the header read differs.
     captures: [{ ...SUBSTRATE_CAPTURE_DECL }],
     domains: SUBSTRATE_TRUST_DOMAINS,
-    // Read per capture, not at import: see `capture-window.ts`.
-    windowMs: captureWindowMs(env),
+    // Read per capture, not at import: see `capture-window.ts`; a deliberate prime passes a longer one.
+    windowMs,
     port: getWsPort(),
     serverName: PACKAGE_NAME,
     version: VERSION,
     what: 'a Substrate search token',
+    // The search has to happen WHILE the capture waits: see `capture-feedback.ts`.
     guidance:
-      'In a signed-in teams.cloud.microsoft tab, type anything into the search box at the top ' +
-      'and press Enter — that is what makes Teams call substrate.office.com, where the token ' +
-      'is read from — then retry. A "not in declared set" error means the ContextMint Bridge ' +
-      'pairing does not trust substrate.office.com yet: approve microsoft-teams-mcp in the bridge popup once.',
+      whileWaitingGuidance('substrate', windowMs) +
+      ' A "not in declared set" error means the ContextMint Bridge pairing does not trust ' +
+      'substrate.office.com yet: approve microsoft-teams-mcp in the bridge popup once.',
     createTransport: bridgeScopedTransport(env),
   });
 }

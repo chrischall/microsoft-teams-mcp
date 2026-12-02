@@ -44,7 +44,7 @@ import type { TeamsDeps } from '../deps.js';
 import { UNTITLED_GROUP_TITLE } from '../model.js';
 import { wrapApiError } from './errors.js';
 import { workMeta } from './hints.js';
-import { knownPeople, resolvePeople, type PeopleDirectory, type ResolvedPerson } from './people.js';
+import { knownPeople, resolvePeople, type CallerIds, type PeopleDirectory, type ResolvedPerson } from './people.js';
 import { resolveTarget, SELF_CHAT, type Target } from './send.js';
 import { untrustedField, untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
 
@@ -86,16 +86,33 @@ const peopleParam = z
   .max(MAX_PEOPLE)
   .describe(`Who: ${peopleParamText('the other people of your 1:1 chats and recent senders in this chat')}`);
 
+/**
+ * The resolver hook (`people.ts`): ids the caller already looked up elsewhere,
+ * so a person not in the user's chats needs no directory search — and so no
+ * Substrate token captured from the browser.
+ */
+const idsParam = z
+  .record(z.string(), z.string().trim().min(1))
+  .optional()
+  .describe(
+    'Optional ids you already looked up elsewhere (e.g. the Outlook MCP\'s people list), keyed by the exact people ' +
+      'entry → an MRI (8:orgid:…) or bare Entra object id. Used for a name not found in your chats, and for an ' +
+      'email, BEFORE the directory is searched; one that names someone other than the chat match is refused.',
+  );
+
 /** The description's sentence on naming people; `local` says where a name is matched before the directory. */
 function peopleSentence(local: string): string {
   return (
-    'people are MRIs (8:orgid:…), bare object ids, email addresses, or display names. A name is matched ' +
-    `(ignoring case, in either "First Last" or "Last, First" order) among ${local} first; only when no one ` +
-    "there matches is the organisation's directory searched, where the one person with exactly that name is " +
-    'taken (or the only suggestion, when the name is whole words of it). An email address is looked up in the ' +
-    "directory and must be exactly one person's email or UPN. An ambiguous or unknown person refuses the whole " +
-    'call, listing candidates. The directory is searched with the same token as teams_search_messages: the ' +
-    'first lookup may need the user to run any search in the Teams search box so it can be captured. '
+    'people are MRIs (8:orgid:…), bare Entra object ids, email addresses, or display names, resolved in this ' +
+    `order: an id as given; a name matched (ignoring case, "First Last" or "Last, First") among ${local}; ` +
+    'the ids argument (ids you looked up elsewhere, e.g. the Outlook MCP\'s people list — also for an email); ' +
+    "and only then the organisation's directory, where the one person with exactly that name is taken (or the " +
+    "only suggestion, when the name is whole words of it) and an email must be exactly one person's email or " +
+    'UPN. Nothing is guessed: an ambiguous or unknown person refuses the whole call, listing candidates, naming ' +
+    'which people DID resolve, with a stable error code (person_ambiguous, person_not_found, ' +
+    'directory_unavailable, …). The directory needs the Substrate search token, captured only while the call ' +
+    'waits: if it is not held (teams_token_status), the user must run a search in the Teams search box within ' +
+    'the window after the call starts — so prefer passing an Entra id or using ids. '
   );
 }
 
@@ -152,10 +169,11 @@ async function resolveFor(
   me: string,
   conversationId: string | undefined,
   people: readonly string[],
+  ids: CallerIds = {},
 ): Promise<ResolvedPerson[]> {
   const known = await knownPeople(chatsvc, me, conversationId);
   const seen = new Set<string>();
-  return (await resolvePeople(people, known, directory)).filter((p) => {
+  return (await resolvePeople(people, known, directory, ids)).filter((p) => {
     const key = p.mri.toLowerCase();
     if (seen.has(key)) return false;
     seen.add(key);
@@ -349,7 +367,7 @@ export function registerGroupChatTools(
         'already_member, unknown (Teams did not confirm and reading the chat back does not show them — check ' +
         'before retrying) or failed (with the error). ' +
         CONFIRM_FLOW_SENTENCE +
-        ' The preview shows the chat and exactly who would be added — each with their source (id, chat or ' +
+        ' The preview shows the chat and exactly who would be added — each with their source (id, chat, caller or ' +
         'directory) and, from the directory, their email — so the user can check it is the right person. ' +
         CONFIRM_INJECTION_RULE +
         UNTRUSTED_DESCRIPTION_SUFFIX,
@@ -358,14 +376,15 @@ export function registerGroupChatTools(
       inputSchema: {
         conversation: conversationParam,
         people: peopleParam,
+        ids: idsParam,
         confirmToken: confirmTokenParam,
       },
     },
-    async ({ conversation, people, confirmToken }, ctx) => {
+    async ({ conversation, people, ids, confirmToken }, ctx) => {
       try {
         const me = await chatsvc.meMri();
         const target = await groupChat(chatsvc, conversation, me, 'given more people');
-        const resolved = await resolveFor(chatsvc, substrate, me, target.id, people);
+        const resolved = await resolveFor(chatsvc, substrate, me, target.id, people, ids);
         const members = memberSet(await chatsvc.getThread(target.id));
         const already = resolved.filter((p) => members.has(p.mri.toLowerCase()));
         const toAdd = resolved.filter((p) => !members.has(p.mri.toLowerCase()));
@@ -431,7 +450,7 @@ export function registerGroupChatTools(
         'result lists each person: removed, not_member, unknown (Teams did not confirm and reading the chat back ' +
         'still shows them — check before retrying) or failed (with the error). ' +
         CONFIRM_FLOW_SENTENCE +
-        ' The preview shows the chat and exactly who would be removed — each with their source (id, chat or ' +
+        ' The preview shows the chat and exactly who would be removed — each with their source (id, chat, caller or ' +
         'directory) and, from the directory, their email. ' +
         CONFIRM_INJECTION_RULE +
         UNTRUSTED_DESCRIPTION_SUFFIX,
@@ -440,14 +459,15 @@ export function registerGroupChatTools(
       inputSchema: {
         conversation: conversationParam,
         people: peopleParam,
+        ids: idsParam,
         confirmToken: confirmTokenParam,
       },
     },
-    async ({ conversation, people, confirmToken }, ctx) => {
+    async ({ conversation, people, ids, confirmToken }, ctx) => {
       try {
         const me = await chatsvc.meMri();
         const target = await groupChat(chatsvc, conversation, me, 'changed');
-        const resolved = await resolveFor(chatsvc, substrate, me, target.id, people);
+        const resolved = await resolveFor(chatsvc, substrate, me, target.id, people, ids);
         const self = resolved.find((p) => p.mri.toLowerCase() === me.toLowerCase());
         if (self !== undefined) {
           throw new McpToolError(`Refusing to remove you (the signed-in user, "${self.person}") from the chat.`, {
@@ -524,7 +544,7 @@ export function registerGroupChatTools(
         'status "unknown" means Teams did not confirm the create — a chat may exist anyway, so check ' +
         'teams_list_conversations and do NOT retry blindly (that would make a second chat). ' +
         CONFIRM_FLOW_SENTENCE +
-        ' The preview shows the topic and exactly who would be in the chat — each with their source (id, chat or ' +
+        ' The preview shows the topic and exactly who would be in the chat — each with their source (id, chat, caller or ' +
         'directory) and, from the directory, their email — so the user can check it is the right people. ' +
         CONFIRM_INJECTION_RULE +
         UNTRUSTED_DESCRIPTION_SUFFIX,
@@ -545,14 +565,15 @@ export function registerGroupChatTools(
           .string()
           .optional()
           .describe('A name for the chat (surrounding spaces are trimmed). Omit or leave empty for an untitled chat.'),
+        ids: idsParam,
         confirmToken: confirmTokenParam,
       },
     },
-    async ({ people, topic: rawTopic, confirmToken }, ctx) => {
+    async ({ people, topic: rawTopic, ids, confirmToken }, ctx) => {
       try {
         const me = await chatsvc.meMri();
         const topic = rawTopic?.trim() || undefined;
-        const others = (await resolveFor(chatsvc, substrate, me, undefined, people)).filter(
+        const others = (await resolveFor(chatsvc, substrate, me, undefined, people, ids)).filter(
           (p) => p.mri.toLowerCase() !== me.toLowerCase(),
         );
         if (others.length < 2) {

@@ -33,10 +33,13 @@ import {
 } from '@chrischall/mcp-utils';
 import { createCapturedTokenManager, type TokenManager } from '@chrischall/mcp-utils/session';
 import { createTokenCache, reportCacheWriteFailure } from './token-cache.js';
+import { teamsTabNudger } from './browser-open.js';
 import { SELF_CHAT } from './model.js';
 import { isAmsObjectId, transcriptUrl } from './transcript.js';
 import { describeTransportFailure } from './network-error.js';
 import { parsePresenceResponse, presenceUrl, type PersonPresence } from './presence.js';
+import { captureWithFeedback, tokenStatusOf, whileWaitingGuidance, type TokenStatus } from './capture-feedback.js';
+import { captureWindowMs } from './capture-window.js';
 
 /**
  * Load the bridge bootstrap lazily.
@@ -47,9 +50,9 @@ import { parsePresenceResponse, presenceUrl, type PersonPresence } from './prese
  * `ERR_MODULE_NOT_FOUND` before the server could answer `initialize`. Deferring
  * it means a user who supplies `TEAMS_ACCESS_TOKEN` never needs it installed.
  */
-async function captureTokenLazily(): Promise<string> {
+async function captureTokenLazily(windowMs?: number): Promise<string> {
   const mod = await import('./auth-fetchproxy.js');
-  return mod.captureTokenViaFetchproxy();
+  return mod.captureTokenViaFetchproxy(undefined, windowMs);
 }
 
 /** The chat-service region this tenant was verified on. */
@@ -278,8 +281,15 @@ export interface GetMessagesOptions {
 
 export interface ChatServiceClientOptions {
   env?: NodeJS.ProcessEnv;
-  /** Injected for tests so no suite ever touches the real bridge. */
-  captureToken?: () => Promise<string>;
+  /** Injected for tests so no suite ever touches the real bridge. Given the capture window in ms. */
+  captureToken?: (windowMs: number) => Promise<string>;
+  /**
+   * Fired once as a capture starts waiting (`capture-feedback.ts`). Default: a
+   * local install opens the Teams web app (`teamsTabNudger`), whose page load
+   * makes the chat-service request the capture reads — but only with the real
+   * bridge capture; an injected `captureToken` gets no default nudge.
+   */
+  nudge?: () => unknown;
   fetchImpl?: typeof fetch;
 }
 
@@ -292,13 +302,29 @@ export class ChatServiceClient {
   readonly #configError: McpToolError | null = null;
   readonly #env: NodeJS.ProcessEnv;
   readonly #capture: () => Promise<string>;
+  /** A longer capture window for a deliberate prime (`ensureToken({ windowMs })`), while it runs. */
+  #windowOverride: number | undefined;
   readonly #fetchImpl: typeof fetch;
   readonly #direct: string | undefined;
   #tokens: TokenManager | null = null;
 
   constructor(opts: ChatServiceClientOptions = {}) {
     this.#env = opts.env ?? process.env;
-    this.#capture = opts.captureToken ?? captureTokenLazily;
+    const capture = opts.captureToken ?? captureTokenLazily;
+    const nudge = opts.nudge ?? (opts.captureToken === undefined ? (teamsTabNudger({ env: this.#env }) ?? undefined) : undefined);
+    // Every capture reports progress while it waits, fires the nudge, and fails
+    // with its step and how long it waited (`capture-feedback.ts`).
+    this.#capture = () => {
+      const windowMs = this.#windowOverride ?? captureWindowMs(this.#env);
+      const previous = this.#knownExpiry();
+      return captureWithFeedback({
+        token: 'chat_service',
+        windowMs,
+        capture: () => capture(windowMs),
+        ...(nudge !== undefined ? { nudge } : {}),
+        ...(previous !== null ? { previousExpiresAt: previous } : {}),
+      });
+    };
     // A receiver-safe wrapper, never the bare global: older undici throws
     // `Illegal invocation` when `fetch` is called with a non-global receiver.
     this.#fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
@@ -340,10 +366,59 @@ export class ChatServiceClient {
    * Hold a token — the cached one, or a fresh capture — without calling the
    * API. The healthcheck resolves the credential with this before probing, so
    * a capture failure is reported as one rather than as a failed request.
+   * `windowMs` lengthens the capture window for a deliberate prime
+   * (`teams_token_status` with wait), for this call only.
    */
-  async ensureToken(): Promise<void> {
+  async ensureToken(opts: { windowMs?: number } = {}): Promise<void> {
     this.#requireConfigured();
-    await this.#tokenManager().getAccessToken();
+    this.#windowOverride = opts.windowMs;
+    try {
+      await this.#tokenManager().getAccessToken();
+    } finally {
+      this.#windowOverride = undefined;
+    }
+  }
+
+  /**
+   * Whether a token is held and until when, WITHOUT capturing: this process's
+   * token, else the disk cache an earlier run left, else a TEAMS_ACCESS_TOKEN's
+   * own expiry; and the last capture this process ran. Never the token itself.
+   */
+  tokenStatus(): TokenStatus {
+    if (this.#direct !== undefined) {
+      let exp: number | null = null;
+      try {
+        const claim = decodeJwtClaim(this.#direct, 'exp');
+        if (typeof claim === 'number' && Number.isFinite(claim)) exp = claim * 1000;
+      } catch {
+        exp = null;
+      }
+      return tokenStatusOf('chat_service', { source: this.tokenSource, memoryExpiresAt: exp, storedExpiresAt: null, direct: true });
+    }
+    return tokenStatusOf('chat_service', {
+      source: this.tokenSource,
+      memoryExpiresAt: this.tokenExpiresAt(),
+      storedExpiresAt: this.#storedExpiry(),
+    });
+  }
+
+  /** The disk cache's expiry (epoch ms), or `null` when there is no cache or nothing in it. Never throws. */
+  #storedExpiry(): number | null {
+    if (this.#direct !== undefined) return null;
+    try {
+      const at = createTokenCache(this.#env)?.load()?.expiresAt;
+      return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The latest expiry known for a token this client held or cached, for a capture error. */
+  #knownExpiry(): number | null {
+    const memory = this.tokenExpiresAt();
+    const stored = this.#storedExpiry();
+    if (memory === null) return stored;
+    return stored === null ? memory : Math.max(memory, stored);
   }
 
   /**
@@ -941,8 +1016,8 @@ export class ChatServiceClient {
         status,
         kind: 'credential_rejected',
         hint:
-          'Re-open Teams in a signed-in teams.cloud.microsoft tab (sign in again if it ' +
-          'asks), click into any chat, then retry.',
+          'Reload your teams.cloud.microsoft tab (sign in again if it asks). Then: ' +
+          whileWaitingGuidance('chat_service', captureWindowMs(this.#env)),
       });
     }
     if (status === 429) {

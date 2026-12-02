@@ -639,6 +639,32 @@ describe('teams_create_group_chat', () => {
     expect(createGroupChat).not.toHaveBeenCalled();
   });
 
+  it('takes people from the caller-supplied ids when the directory cannot be searched, never asking it', async () => {
+    const { chatsvc } = fakeCreate();
+    const { substrate, suggestPeople } = fakeSubstrate([], new Error('could not capture a Substrate search token from the browser (timed out)'));
+    const { preview } = await phaseOne(
+      chatsvc,
+      'teams_create_group_chat',
+      { people: ['Greg King', 'gary.solomon@example.test'], ids: { 'gary.solomon@example.test': GARY.mri } },
+      substrate,
+    );
+    expect(fenced(preview?.preview?.members)).toEqual([
+      { person: 'Greg King', mri: GREG, name: 'King, Greg', source: 'chat' },
+      { person: 'gary.solomon@example.test', mri: GARY.mri, source: 'caller' },
+    ]);
+    expect(suggestPeople).not.toHaveBeenCalled();
+  });
+
+  it('lists who resolved when someone does not, with a stable error code', async () => {
+    const { chatsvc, createGroupChat } = fakeCreate();
+    const { substrate } = fakeSubstrate([], new Error('could not capture a Substrate search token from the browser (timed out)'));
+    const { first } = await phaseOne(chatsvc, 'teams_create_group_chat', { people: ['Greg King', SAM, 'zed@example.test'] }, substrate);
+    expect(first.isError).toBe(true);
+    expect(errorText(first)).toMatch(/Resolved: .*King, Greg.*00000000-0000-0000-0000-0000000000d4/s);
+    expect(errorText(first)).toMatch(/error code: directory_unavailable/);
+    expect(createGroupChat).not.toHaveBeenCalled();
+  });
+
   it('matches names among your 1:1s only — no chat is read for senders', async () => {
     const { chatsvc, getMessages } = fakeCreate();
     const { substrate, suggestPeople } = fakeSubstrate([GARY]);

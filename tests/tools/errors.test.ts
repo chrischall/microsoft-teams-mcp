@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { McpToolError } from '@chrischall/mcp-utils';
 import { wrapApiError } from '../../src/tools/errors.js';
+import { TokenCaptureError } from '../../src/capture-feedback.js';
 
 describe('wrapApiError', () => {
   it('turns a token-capture failure into the open-a-tab-and-click-a-chat hint', () => {
@@ -19,6 +20,38 @@ describe('wrapApiError', () => {
       'list chats',
     );
     expect(String((err as { hint?: string }).hint)).toMatch(/ContextMint Bridge/);
+  });
+
+  it('orders the hint correctly: act WHILE the retry waits, naming the window — never "click, then retry"', () => {
+    const err = wrapApiError(
+      new Error('could not capture a Teams token from the browser (timeout — nothing matched before the window closed). Old.'),
+      'read the conversation',
+    );
+    expect(err.message).toMatch(/error code: token_no_request_seen/);
+    expect(err.hint).toMatch(/within 30 seconds of starting it click into any chat/i);
+    expect(err.hint).not.toMatch(/, then retry/);
+  });
+
+  it('reports a TokenCaptureError with how long it waited and the previous expiry', () => {
+    const err = wrapApiError(
+      new TokenCaptureError('could not capture a Teams token from the browser (timed out). Old.', {
+        token: 'chat_service',
+        code: 'no_request_seen',
+        waitedMs: 45_000,
+        windowMs: 45_000,
+        previousExpiresAt: Date.parse('2026-12-01T09:00:00Z'),
+      }),
+      'send the message',
+    );
+    expect(err.message).toMatch(/^Could not get a Teams access token to send the message/);
+    expect(err.message).toMatch(/waited 45 s/);
+    expect(err.message).toMatch(/expired at 2026-12-01T09:00:00/);
+    expect(err.hint).toMatch(/within 45 seconds/);
+  });
+
+  it('gives a pairing failure its own stable code', () => {
+    const err = wrapApiError(new Error('could not capture a Teams token from the browser (pair code 1 awaiting approval). x'), 'x');
+    expect(err.message).toMatch(/error code: token_bridge_not_approved/);
   });
 
   it('passes an McpToolError from the API client through untouched', () => {

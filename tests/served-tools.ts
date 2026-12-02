@@ -19,6 +19,7 @@ import { registerGroupChatTools } from '../src/tools/group-chat.js';
 import { registerActivityTools } from '../src/tools/activity.js';
 import { registerSearchTools } from '../src/tools/search.js';
 import { registerHealthcheckTool } from '../src/tools/healthcheck.js';
+import { registerTokenStatusTool } from '../src/tools/token-status.js';
 import { registerExportTools } from '../src/tools/export.js';
 import { registerTranscriptTools } from '../src/tools/transcript.js';
 import { registerRecapTools } from '../src/tools/recap.js';
@@ -55,6 +56,7 @@ export async function servedTools() {
     registerActivityTools(server, deps);
     registerSearchTools(server, deps);
     registerHealthcheckTool(server, deps);
+    registerTokenStatusTool(server, deps);
     registerExportTools(server, deps);
     registerTranscriptTools(server, deps);
     registerRecapTools(server, deps);

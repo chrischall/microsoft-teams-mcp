@@ -1,27 +1,25 @@
 import { McpToolError } from '@chrischall/mcp-utils';
+import { captureFailure, TokenCaptureError } from '../capture-feedback.js';
 
 /**
  * Classify a chat-service failure. The client already raises actionable
  * `McpToolError`s (401 after re-capture, 429, 5xx), which pass through as-is;
- * what is left is the token capture, which fails as a plain `Error` from
- * `auth-fetchproxy.ts`.
+ * what is left is the token capture, which fails as a `TokenCaptureError` (or,
+ * from an older path or a test, a plain `Error` reading "could not capture …").
+ * That becomes `captureFailure`'s error: the step that failed, how long it
+ * waited, a stable `token_<step>` code, and the one next thing to do — acting
+ * WHILE the retry waits, since a capture only sees requests made during it.
  */
 export function wrapApiError(err: unknown, action: string): McpToolError {
   if (err instanceof McpToolError) return err;
   const message = err instanceof Error ? err.message : String(err);
-  // A pairing prompt surfaces inside the capture error; approving it is the
-  // fix, not opening a tab.
+  if (err instanceof TokenCaptureError || /could not capture a .*token/i.test(message)) {
+    return captureFailure(err, action);
+  }
+  // A pairing prompt from anywhere else on the bridge path: approving it is the fix.
   if (/pair code|not granted|not in declared/i.test(message)) {
     return new McpToolError(`The Teams browser bridge is not yet approved: ${message}`, {
       hint: 'Approve the pairing request in the ContextMint Bridge extension popup, then retry.',
-    });
-  }
-  if (/could not capture a Teams token/i.test(message)) {
-    return new McpToolError(`Could not get a Teams access token to ${action}.`, {
-      hint:
-        'Open a signed-in teams.cloud.microsoft tab and click into any chat (that is what makes ' +
-        'Teams call its chat service, which is where the token is read from), then retry.',
-      cause: err,
     });
   }
   return new McpToolError(`Failed to ${action}: ${message}`);

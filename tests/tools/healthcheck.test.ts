@@ -77,6 +77,9 @@ describe('teams_healthcheck', () => {
     expect(data.ok).toBe(false);
     expect((data.error as { kind?: string } | undefined)?.kind).toBe('token_capture');
     expect(String(data.hint)).toMatch(/click into any chat/i);
+    // The step that failed, as a stable code, and the hint ordered correctly: act while the retry waits.
+    expect(JSON.stringify(data.error)).toContain('token_no_request_seen');
+    expect(String(data.hint)).toMatch(/within 30 seconds of starting it/);
     await harness.close();
   });
 

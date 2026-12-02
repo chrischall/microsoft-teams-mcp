@@ -3,6 +3,7 @@ import { McpToolError } from '@chrischall/mcp-utils';
 import { knownPeople, normaliseName, personMri, resolvePeople, type KnownPerson } from '../../src/tools/people.js';
 import type { DirectoryPerson } from '../../src/substrate.js';
 import { THIRD_PARTY_NAMES_NOTE } from '../../src/tools/untrusted.js';
+import { TokenCaptureError } from '../../src/capture-feedback.js';
 import { ME, fakeChatsvc, rawConv, rawMsg } from './fake-chatsvc.js';
 
 const T0 = 1_760_000_000_000;
@@ -249,5 +250,92 @@ describe('resolvePeople', () => {
       expect(e.message).toMatch(/pairing required/);
       expect(e.hint).toMatch(/8:orgid:/);
     });
+  });
+});
+
+describe('resolvePeople fallbacks, partial results and error codes', () => {
+  const KNOWN: KnownPerson[] = [
+    { mri: GREG, name: 'King, Greg' },
+    { mri: '8:orgid:bea', name: 'Bea Example' },
+  ];
+  const ZED_OID = '00000000-0000-0000-0000-0000000000f6';
+  const ZED = `8:orgid:${ZED_OID}`;
+  const capture = () =>
+    new TokenCaptureError('could not capture a Substrate search token from the browser (timeout — nothing matched). x', {
+      token: 'substrate',
+      code: 'no_request_seen',
+      waitedMs: 30_000,
+      windowMs: 30_000,
+    });
+
+  it('(a) takes an Entra id as given, never asking the directory or the caller map', async () => {
+    const dir = fakeDirectory([], capture());
+    const r = await resolvePeople([ZED_OID], KNOWN, dir, { [ZED_OID]: GREG });
+    expect(r).toEqual([{ person: ZED_OID, mri: ZED, source: 'id' }]);
+    expect(dir.suggestPeople).not.toHaveBeenCalled();
+  });
+
+  it('(b) takes a name from your chats before the caller map or the directory', async () => {
+    const dir = fakeDirectory([], capture());
+    expect((await resolvePeople(['Bea Example'], KNOWN, dir))[0]).toMatchObject({ mri: '8:orgid:bea', source: 'chat' });
+    expect(dir.suggestPeople).not.toHaveBeenCalled();
+  });
+
+  it('(c) takes a name or an email from the caller-supplied ids before the directory', async () => {
+    const dir = fakeDirectory([], capture());
+    const r = await resolvePeople(['Zed Nobody', 'zed@example.test'], KNOWN, dir, {
+      'zed nobody': ZED_OID,
+      'ZED@example.test': ZED,
+    });
+    expect(r).toEqual([
+      { person: 'Zed Nobody', mri: ZED, source: 'caller' },
+      { person: 'zed@example.test', mri: ZED, source: 'caller' },
+    ]);
+    expect(dir.suggestPeople).not.toHaveBeenCalled();
+  });
+
+  it('refuses a caller-supplied id that names someone other than the chat match (never guesses)', async () => {
+    const e = await rejected(resolvePeople(['Bea Example'], KNOWN, fakeDirectory(), { 'Bea Example': ZED_OID }));
+    expect(e.message).toMatch(/error code: person_conflict/);
+    expect(e.message).toContain('8:orgid:bea');
+    expect(e.message).toContain(ZED);
+  });
+
+  it('refuses a caller-supplied id that is not an MRI or an Entra object id', async () => {
+    const e = await rejected(resolvePeople(['Zed Nobody'], KNOWN, fakeDirectory(), { 'Zed Nobody': 'zed' }));
+    expect(e.message).toMatch(/error code: caller_id_invalid/);
+  });
+
+  it('falls back to the directory last, and a directory hit still resolves', async () => {
+    const dir = fakeDirectory([GARY]);
+    expect((await resolvePeople(['Gary Solomon'], KNOWN, dir, {}))[0]).toMatchObject({ source: 'directory' });
+  });
+
+  it('on failure lists who DID resolve, and names the step, the wait and the code of a directory failure', async () => {
+    const dir = fakeDirectory([], capture());
+    const e = await rejected(resolvePeople([GREG_OID, 'Bea Example', 'Zed Nobody'], KNOWN, dir));
+    expect(e.message).toMatch(/Zed Nobody/);
+    expect(e.message).toMatch(/Resolved: .*"King, Greg".*8:orgid:00000000-0000-0000-0000-0000000000c3.*"Bea Example"/s);
+    expect(e.message).toMatch(/waited 30 s/);
+    expect(e.message).toMatch(/error code: directory_unavailable/);
+    expect(e.message).toMatch(/token_no_request_seen/);
+    expect(e.hint).toMatch(/within 30 seconds of starting it.*search box/s);
+    expect(e.hint).toMatch(/ids/);
+  });
+
+  it('asks the directory once for all, and marks the rest unavailable after a capture failure', async () => {
+    const dir = fakeDirectory([], capture());
+    const e = await rejected(resolvePeople(['Zed Nobody', 'yan@example.test'], KNOWN, dir));
+    expect(dir.suggestPeople).toHaveBeenCalledTimes(1);
+    expect(e.message).toMatch(/Could not resolve 2 of 2 people/);
+    expect(e.message).toMatch(/"Zed Nobody"/);
+    expect(e.message).toMatch(/"yan@example\.test"/);
+    expect(e.message).toMatch(/error code: people_unresolved/);
+  });
+
+  it('gives an unknown name person_not_found and an ambiguous one person_ambiguous', async () => {
+    expect((await rejected(resolvePeople(['Zed Nobody'], KNOWN, fakeDirectory([GARY])))).message).toMatch(/error code: person_not_found/);
+    const two: KnownPerson[] = [...KNOWN, { mri: '8:orgid:bea2', name: 'Bea Other' }];
+    expect((await rejected(resolvePeople(['bea'], two, fakeDirectory()))).message).toMatch(/error code: person_ambiguous/);
   });
 });

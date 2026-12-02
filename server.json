@@ -80,6 +80,13 @@
           "isSecret": false
         },
         {
+          "name": "TEAMS_OPEN_TEAMS_TAB",
+          "description": "Set to false to never open the Teams web app in a browser tab when a token capture starts. Defaults to on for a local install (never on a hosted one): a capture only sees a request the Teams page makes while it waits, and a freshly loading Teams tab makes one at once, so the server opens https://teams.cloud.microsoft/ in Chrome (at most once per 10 minutes) as a chat-service token capture begins.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
           "name": "TEAMS_UPLOAD_DIRS",
           "description": "Folders (separated by ':' on macOS/Linux, ';' on Windows) that teams_send_message / teams_edit_message may attach local files from. Defaults to your home folder; hidden files and folders are refused either way.",
           "isRequired": false,

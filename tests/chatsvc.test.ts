@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { McpToolError, RequestTimeoutError, WriteOutcomeUnknownError, writeOutcomeStatus } from '@chrischall/mcp-utils';
 import { ChatServiceClient, DEFAULT_REGION, chatServiceBase } from '../src/chatsvc.js';
+import { TokenCaptureError } from '../src/capture-feedback.js';
 
 /** A hand-written fixture from `tests/fixtures/` — invented names and text only. */
 function fixture(name: string): unknown {
@@ -1124,5 +1127,81 @@ describe('the Activity feed conversation', () => {
     const fetchImpl: FetchMock = vi.fn(async () => jsonResponse({ messages: [msg(5)] }));
     await client(fetchImpl).getMessages('48:notifications', { max: 10 });
     expect(urlOf(fetchImpl, 0)).toContain('/users/ME/conversations/48%3Anotifications/messages?');
+  });
+});
+
+describe('token status and priming (teams_token_status)', () => {
+  it('reports no token held, without capturing, when nothing is cached', () => {
+    const capture = vi.fn(async () => jwt());
+    const status = client(vi.fn(), capture).tokenStatus();
+    expect(status).toMatchObject({ source: 'browser capture', held: false, expires_at: null, minutes_remaining: null });
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('reports a token read from the disk cache by a previous run, without capturing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'teams-status-'));
+    const file = join(dir, 'token.json');
+    const e = { TEAMS_TOKEN_FILE: file };
+    const first = new ChatServiceClient({ env: e, captureToken: async () => jwt(7200), fetchImpl: (async () => jsonResponse({ conversations: [] })) as unknown as typeof fetch });
+    await first.listConversations();
+
+    const capture = vi.fn(async () => jwt());
+    const second = new ChatServiceClient({ env: e, captureToken: capture });
+    const status = second.tokenStatus();
+    expect(status.held).toBe(true);
+    expect(status.from).toBe('disk cache');
+    expect(status.minutes_remaining).toBeGreaterThanOrEqual(118);
+    expect(capture).not.toHaveBeenCalled();
+    expect(JSON.stringify(status)).not.toMatch(/eyJ|\.x"/);
+  });
+
+  it('reports an expired cached token as not held, with when it expired', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'teams-status-'));
+    const e = { TEAMS_TOKEN_FILE: join(dir, 'token.json') };
+    const first = new ChatServiceClient({ env: e, captureToken: async () => jwt(60), fetchImpl: (async () => jsonResponse({ conversations: [] })) as unknown as typeof fetch });
+    await first.listConversations();
+    vi.useFakeTimers({ now: Date.now() + 3_600_000 });
+    try {
+      const status = new ChatServiceClient({ env: e, captureToken: async () => jwt() }).tokenStatus();
+      expect(status.held).toBe(false);
+      expect(status.expired_at).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('primes with the longer window it is given, and reports the token held afterwards', async () => {
+    const capture = vi.fn(async (_windowMs?: number) => jwt(3600));
+    const c = new ChatServiceClient({ env: env(), captureToken: capture });
+    await c.ensureToken({ windowMs: 120_000 });
+    expect(capture).toHaveBeenCalledWith(120_000);
+    expect(c.tokenStatus()).toMatchObject({ held: true, from: 'memory' });
+    // The ordinary window again for the next capture.
+    await c.ensureToken();
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
+
+  it('turns a failed capture into a TokenCaptureError carrying its step, and records it', async () => {
+    const c = client(vi.fn(), async () => {
+      throw new Error('could not capture a Teams token from the browser (timeout — nothing matched). x');
+    });
+    const err = await c.ensureToken().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TokenCaptureError);
+    expect((err as TokenCaptureError).code).toBe('no_request_seen');
+    expect(c.tokenStatus().last_capture).toMatchObject({ ok: false, code: 'token_no_request_seen' });
+  });
+
+  it('nudges a local install once per capture, and never when a capture is injected without one', async () => {
+    const nudge = vi.fn(async () => true);
+    const c = new ChatServiceClient({ env: env(), captureToken: async () => jwt(), nudge });
+    await c.ensureToken();
+    expect(nudge).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a directly supplied token as TEAMS_ACCESS_TOKEN with its JWT expiry', () => {
+    const c = new ChatServiceClient({ env: env({ TEAMS_ACCESS_TOKEN: jwt(1800) }), captureToken: vi.fn() });
+    const s = c.tokenStatus();
+    expect(s).toMatchObject({ source: 'TEAMS_ACCESS_TOKEN', held: true, from: 'TEAMS_ACCESS_TOKEN' });
+    expect(s.minutes_remaining).toBeGreaterThanOrEqual(29);
   });
 });

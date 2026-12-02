@@ -34,6 +34,7 @@ import {
 } from '@chrischall/mcp-utils/fetchproxy';
 import { readPortEnv } from '@chrischall/mcp-utils';
 import { captureWindowMs } from './capture-window.js';
+import { whileWaitingGuidance } from './capture-feedback.js';
 import { BRIDGE_TRUST_DOMAINS, CAPTURE_DECL, withBridgeScope } from './bridge-scope.js';
 import { PACKAGE_NAME, VERSION } from './version.js';
 
@@ -135,20 +136,22 @@ export function bridgeDownloadTransport(env: NodeJS.ProcessEnv = process.env): F
  * listen()", which reads exactly like a pairing problem), guards against a
  * header too short to be a token, and closes the transport whatever happened.
  */
-export async function captureTokenViaFetchproxy(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+export async function captureTokenViaFetchproxy(
+  env: NodeJS.ProcessEnv = process.env,
+  windowMs: number = captureWindowMs(env),
+): Promise<string> {
   return captureBearerHeader({
     captures: [{ ...CAPTURE_DECL }],
     domains: TRUST_DOMAINS,
-    // Read per capture, not at import: see `capture-window.ts`.
-    windowMs: captureWindowMs(env),
+    // Read per capture, not at import: see `capture-window.ts`. A caller priming
+    // the token on purpose (`teams_token_status` with wait) passes a longer one.
+    windowMs,
     port: getWsPort(),
     serverName: PACKAGE_NAME,
     version: VERSION,
     what: 'a Teams token',
-    guidance:
-      'Open a signed-in teams.cloud.microsoft tab and click into any chat — ' +
-      'that is what makes the page call the chat service; an idle tab never ' +
-      'does — then retry.',
+    // The action has to happen WHILE the capture waits: see `capture-feedback.ts`.
+    guidance: whileWaitingGuidance('chat_service', windowMs),
     createTransport: bridgeScopedTransport(env),
   });
 }

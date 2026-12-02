@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { browserOpener } from '../src/browser-open.js';
+import { browserOpener, NUDGE_COOLDOWN_MS, teamsTabNudger, TEAMS_WEB_URL } from '../src/browser-open.js';
 
 const URL_OK = 'https://contoso-my.sharepoint.com/personal/u/Documents/a.png';
 
@@ -48,5 +48,48 @@ describe('browserOpener', () => {
       throw new Error('Unable to find application named Google Chrome');
     });
     await expect(browserOpener({ platform: 'darwin', run, env: {} })!(URL_OK)).resolves.toBe(false);
+  });
+});
+
+describe('teamsTabNudger', () => {
+  const T = 1_770_000_000_000;
+
+  it('opens the Teams web app in Chrome on a local macOS install', async () => {
+    const run = vi.fn(async () => {});
+    const nudge = teamsTabNudger({ platform: 'darwin', run, env: {}, now: () => T });
+    expect(nudge).not.toBeNull();
+    await expect(nudge!()).resolves.toBe(true);
+    expect(run).toHaveBeenCalledWith('open', ['-a', 'Google Chrome', TEAMS_WEB_URL]);
+    expect(TEAMS_WEB_URL).toBe('https://teams.cloud.microsoft/');
+  });
+
+  it('opens at most one tab per cooldown, however many captures ask', async () => {
+    const run = vi.fn(async () => {});
+    let now = T;
+    const nudge = teamsTabNudger({ platform: 'darwin', run, env: {}, now: () => now })!;
+    await nudge();
+    now += NUDGE_COOLDOWN_MS - 1;
+    await expect(nudge()).resolves.toBe(false);
+    now += 1;
+    await expect(nudge()).resolves.toBe(true);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('is never built on a hosted install (the browser is not on this machine)', () => {
+    expect(teamsTabNudger({ platform: 'darwin', run: vi.fn(), env: { MCP_DATA_DIR: '/data' } })).toBeNull();
+    expect(teamsTabNudger({ platform: 'darwin', run: vi.fn(), env: { MCP_BLOB_BASE_URL: 'https://blob.example' } })).toBeNull();
+  });
+
+  it('is off with TEAMS_OPEN_TEAMS_TAB=false, with the bridge disabled, or with no opener for the platform', () => {
+    expect(teamsTabNudger({ platform: 'darwin', run: vi.fn(), env: { TEAMS_OPEN_TEAMS_TAB: 'false' } })).toBeNull();
+    expect(teamsTabNudger({ platform: 'darwin', run: vi.fn(), env: { TEAMS_DISABLE_FETCHPROXY: 'true' } })).toBeNull();
+    expect(teamsTabNudger({ platform: 'aix', run: vi.fn(), env: {} })).toBeNull();
+  });
+
+  it('reports false, never throws, when the OS refuses', async () => {
+    const run = vi.fn(async () => {
+      throw new Error('no Chrome');
+    });
+    await expect(teamsTabNudger({ platform: 'darwin', run, env: {}, now: () => T })!()).resolves.toBe(false);
   });
 });

@@ -35,6 +35,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { toolAnnotations } from '@chrischall/mcp-utils';
 import { credentialHealthcheckDescription, runCredentialHealthcheck } from '@chrischall/mcp-utils/healthcheck';
 import type { TeamsDeps } from '../deps.js';
+import { captureErrorCode, captureFailure, classifyCaptureFailure, TokenCaptureError } from '../capture-feedback.js';
 
 const HOST_LABEL = 'teams.cloud.microsoft';
 const TITLE = 'Verify the Teams chat-service token and API end-to-end';
@@ -52,9 +53,9 @@ const SHAREPOINT_NOTE =
 /** Static note on the search path. Not probed — a healthy result never depends on it. */
 const SUBSTRATE_NOTE =
   'Search (teams_search_messages) uses a separate Microsoft Substrate token for substrate.office.com, ' +
-  'captured on demand when you run a search in a Teams tab (the bridge pairing must trust ' +
+  'captured on demand when you run a search in a Teams tab while a call waits (the bridge pairing must trust ' +
   'substrate.office.com). Without one, search falls back to a scan of recent conversations; this ' +
-  'healthcheck neither mints nor requires one.';
+  'healthcheck neither mints nor requires one — teams_token_status reports whether it is held.';
 
 export function registerHealthcheckTool(server: McpServer, { chatsvc }: Pick<TeamsDeps, 'chatsvc'>): void {
   server.registerTool(
@@ -66,7 +67,9 @@ export function registerHealthcheckTool(server: McpServer, { chatsvc }: Pick<Tea
         'token behind every tool; the probe is one conversations listing. Also reports the ' +
         'token\'s source (browser capture through the ContextMint Bridge, or TEAMS_ACCESS_TOKEN), ' +
         'its expiry, and how many conversations the listing returned — never the token itself. ' +
-        'Call this when a real tool fails and you want to know which hop broke.',
+        'Call this when a real tool fails and you want to know which hop broke. A failed token capture is ' +
+        'reported with a stable code (error.detail.code, e.g. token_no_request_seen) and the one next step; to ' +
+        'see which tokens are held without capturing, or to prime one with a longer wait, use teams_token_status.',
       annotations: toolAnnotations({ title: TITLE, readOnly: true, idempotent: true, openWorld: true }),
       inputSchema: {},
     },
@@ -89,10 +92,23 @@ export function registerHealthcheckTool(server: McpServer, { chatsvc }: Pick<Tea
           conversations = (await chatsvc.listConversations()).length;
           return `${conversations} conversation(s) listed`;
         },
-        classifyThrown: (err) =>
-          /could not capture a Teams token/i.test(err instanceof Error ? err.message : String(err))
-            ? { kind: 'token_capture', hint: TOKEN_CAPTURE_HINT }
-            : undefined,
+        // A capture failure names its step, how long it waited and a stable code
+        // (`capture-feedback.ts`); the hint says to act WHILE the retry waits.
+        classifyThrown: (err) => {
+          if (!(err instanceof TokenCaptureError) && !/could not capture a Teams token/i.test(err instanceof Error ? err.message : String(err))) {
+            return undefined;
+          }
+          const described = captureFailure(err, 'verify the chat service', 'chat_service');
+          return {
+            kind: 'token_capture',
+            hint: described.hint,
+            detail: {
+              code: captureErrorCode(classifyCaptureFailure(err)),
+              message: described.message,
+              ...(err instanceof TokenCaptureError ? { waited_seconds: Math.round(err.waitedMs / 1000) } : {}),
+            },
+          };
+        },
       });
 
       // Read after the resolve, which is what loads (or captures) the token.
@@ -137,7 +153,3 @@ export function registerHealthcheckTool(server: McpServer, { chatsvc }: Pick<Tea
   );
 }
 
-const TOKEN_CAPTURE_HINT =
-  'No Teams access token could be captured. Open a signed-in teams.cloud.microsoft tab and click ' +
-  'into any chat (that is what makes Teams call its chat service, where the token is read from), ' +
-  'then retry.';

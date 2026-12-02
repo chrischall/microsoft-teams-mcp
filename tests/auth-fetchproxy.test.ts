@@ -139,11 +139,17 @@ describe('captureTokenViaFetchproxy', () => {
     await expect(captureTokenViaFetchproxy()).rejects.toThrow(/no header/);
   });
 
-  it('wraps a capture timeout with actionable guidance', async () => {
+  it('wraps a capture timeout with guidance to act WHILE the retry waits, naming the window', async () => {
     captureRequestHeader.mockRejectedValue(new Error('timed out'));
     await expect(captureTokenViaFetchproxy()).rejects.toThrow(
-      /could not capture a Teams token.*timed out.*signed-in teams\.cloud\.microsoft tab/s,
+      /could not capture a Teams token.*timed out.*within 30 seconds of starting it click into any chat.*teams\.cloud\.microsoft/s,
     );
+  });
+
+  it('captures with a longer window when one is passed (a deliberate prime), naming it in the guidance', async () => {
+    captureRequestHeader.mockRejectedValue(new Error('timed out'));
+    await expect(captureTokenViaFetchproxy({}, 120_000)).rejects.toThrow(/within 120 seconds/);
+    expect(captureRequestHeader).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 120_000 }));
   });
 
   it('surfaces the token even when closing the transport fails', async () => {
