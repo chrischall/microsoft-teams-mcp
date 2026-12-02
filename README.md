@@ -992,9 +992,10 @@ Everything is optional — by default the token is captured from your browser.
   post — check `teams_list_messages` first) and a ready `retry`
   (`teams_send_message` to that id, mentions by MRI). Never retry by calling
   `teams_create_group_chat` again; if it is called again anyway with the
-  same people, topic and message, the server remembers the chat it made (in
-  memory, for a day) and only sends to it — the preview says the chat was
-  already created. When the create itself is unconfirmed (`unknown`),
+  same people and topic (with a message — the message itself may differ),
+  the server remembers the chat it made (in memory, for a day) and only
+  sends that call's message to it — the preview says the chat was already
+  created and shows the message that would go. When the create itself is unconfirmed (`unknown`),
   nothing is sent (`message: {status: "not_sent"}`). Without `message` the
   tool behaves exactly as before. Because a posted message cannot be
   recalled, the tool is annotated destructive, like `teams_send_message`.
