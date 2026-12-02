@@ -786,6 +786,14 @@ describe('teams_export_messages sender identity', () => {
     expect(again.result.isError).toBe(true);
   });
 
+  it('refuses sender_email with format "markdown", which has nowhere to show it, before any lookup', async () => {
+    const { substrate, suggestPeople } = directory();
+    const { result } = await exportWith({ conversations: ALPHA, format: 'markdown', sender_email: true }, substrate);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain('markdown');
+    expect(suggestPeople).not.toHaveBeenCalled();
+  });
+
   it('reports a directory failure beside the export instead of failing it', async () => {
     const { substrate } = directory(new McpToolError('Substrate search is disabled (no token source).'));
     const { data } = await exportWith({ conversations: ALPHA, sender_email: true }, substrate);

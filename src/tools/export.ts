@@ -342,6 +342,13 @@ async function runExport(
     throw new McpToolError('since is after until.', { hint: 'Pass a since at or before until.' });
   }
   const timeZone = resolveTimeZone(args.tz);
+  // Markdown renders no sender email, so the lookups (which can hold the call
+  // for a token capture) would buy nothing: refuse the pair up front.
+  if (args.sender_email === true && args.format === 'markdown') {
+    throw new McpToolError('sender_email needs format "jsonl" (the markdown export shows no sender email).', {
+      hint: 'Drop sender_email, or export as jsonl.',
+    });
+  }
   assertSenderEmail(args.sender_email, 'full', substrate);
   /** What looking up sender emails could not do, across the conversations exported. */
   const senderEmails: Omit<SenderEmails, 'emails'> = {};
@@ -648,6 +655,7 @@ export function registerExportTools(
         'open, no token yet, too large) is listed as skipped with the reason, never failing the export. ' +
         'Every JSONL record carries senderMri (the sender\'s MRI).' +
         SENDER_EMAIL_DESCRIPTION +
+        ' (jsonl only: refused with format "markdown", which shows no email).' +
         UNTRUSTED_DESCRIPTION_SUFFIX,
       annotations: toolAnnotations({ readOnly: true, openWorld: true }),
       _meta: workMeta('other', { aliases: ['export', 'save the chat', 'chat history'] }),
