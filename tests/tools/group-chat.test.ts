@@ -782,6 +782,32 @@ describe('teams_create_group_chat', () => {
       expect(sendMessage).not.toHaveBeenCalled();
     });
 
+    it('flags an @name in the first message that no mention covers, and summarises the mentions, without blocking', async () => {
+      const { chatsvc, createGroupChat } = fakeSend();
+      const { preview } = await phaseOne(chatsvc, 'teams_create_group_chat', {
+        ...ARGS,
+        message: 'Hi @Greg and @Platform team, welcome',
+      });
+      expect(preview?.confirmToken).toEqual(expect.any(String));
+      const msg = preview?.preview?.first_message as Record<string, unknown>;
+      expect(msg.unmatched_mentions).toEqual(['@Platform']);
+      expect(msg.mention_warning).toMatch(/@Platform is written as plain text/);
+      expect(msg.mentions_summary).toBe('Mentions: "King, Greg"');
+      // The warning sits above the text in the preview.
+      expect(Object.keys(msg).indexOf('unmatched_mentions')).toBeLessThan(Object.keys(msg).indexOf('text'));
+      expect(String(preview?.preview?.action ?? '')).toMatch(/not a mention/);
+      expect(createGroupChat).not.toHaveBeenCalled();
+    });
+
+    it('adds no mention warning when every @name is a mention', async () => {
+      const { chatsvc } = fakeSend();
+      const { preview } = await phaseOne(chatsvc, 'teams_create_group_chat', ARGS);
+      const msg = preview?.preview?.first_message as Record<string, unknown>;
+      expect(msg.unmatched_mentions).toBeUndefined();
+      expect(msg.mention_warning).toBeUndefined();
+      expect(msg.mentions_summary).toBe('Mentions: "King, Greg"');
+    });
+
     it('phase 2 creates the chat, then posts to the RETURNED id, and verifies each step', async () => {
       const { chatsvc, createGroupChat, sendMessage } = fakeSend();
       const { data } = await confirmed(chatsvc, 'teams_create_group_chat', ARGS);

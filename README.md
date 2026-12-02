@@ -981,7 +981,10 @@ Everything is optional — by default the token is captured from your browser.
   topic and the exact rendered message — changing any of them needs a new
   preview. The preview shows the members, the topic and `first_message`:
   the text, the format, `rendered_html` (exactly what is posted) and each
-  mention with the member it resolved to. The result adds `message`:
+  mention with the member it resolved to — and, above the text,
+  `mentions_summary` plus `unmatched_mentions` / `mention_warning` for any
+  `@name` no mention covers (a warning, not a refusal), as for
+  `teams_send_message`. The result adds `message`:
   `{status: "sent", message_id, verified}` (verified = found again by its
   `clientmessageid`). If the chat was created but the message failed, the
   result is `status: "partial"` with the `conversation` id, `message:

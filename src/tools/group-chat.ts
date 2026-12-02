@@ -44,6 +44,7 @@ import type { TeamsDeps } from '../deps.js';
 import { UNTITLED_GROUP_TITLE } from '../model.js';
 import {
   buildSendBody,
+  mentionRanges,
   mentionsProperty,
   newClientMessageId,
   renderMessageHtml,
@@ -60,7 +61,8 @@ import {
   type PeopleDirectory,
   type ResolvedPerson,
 } from './people.js';
-import { formatParam, mentionArg, resolveTarget, SELF_CHAT, type Target } from './send.js';
+import { formatParam, mentionArg, resolveTarget, SELF_CHAT, unmatchedNote, type Target } from './send.js';
+import { unmatchedMentions } from './mention-check.js';
 import { THIRD_PARTY_NAMES_NOTE } from './untrusted.js';
 import { untrustedField, untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
 
@@ -312,6 +314,8 @@ interface FirstMessage {
   mentions: string;
   /** Each mention as previewed, and the MRI it resolved to. */
   shown: { name_in_text: string; person: string; name?: string; mri: string }[];
+  /** "@name"s in the text that no mention covers (sent as plain text), as written. */
+  unmatched: string[];
 }
 
 /**
@@ -364,17 +368,40 @@ function firstMessage(
   members: readonly ResolvedPerson[],
 ): FirstMessage {
   const shown = resolveMemberMentions(mentions, members);
-  const rendered = renderMessageHtml(
-    text,
-    shown.map((m) => ({ text: m.name_in_text, mri: m.mri })),
-    format,
-  );
+  const targets = shown.map((m) => ({ text: m.name_in_text, mri: m.mri }));
+  const rendered = renderMessageHtml(text, targets, format);
+  // The new chat's members are the only names a multi-word "@name" can mean here.
+  const known = members.flatMap((m) => [m.name, m.person].filter((n): n is string => n !== undefined && !MRI.test(n)));
   return {
     text,
     format,
     content: rendered.html,
     mentions: rendered.mentions.length > 0 ? mentionsProperty(rendered.mentions) : '[]',
     shown,
+    unmatched: unmatchedMentions(text, mentionRanges(text, targets), known),
+  };
+}
+
+/**
+ * The mention fields that go ABOVE the first message's text in the preview,
+ * as teams_send_message shows them: a warning (never a refusal) for an
+ * "@name" no mention covers, and a one-line summary of who is mentioned.
+ */
+function mentionAbove(msg: FirstMessage): Record<string, unknown> {
+  const n = msg.unmatched.length;
+  return {
+    ...(n > 0
+      ? {
+          unmatched_mentions: msg.unmatched,
+          mention_warning:
+            `${msg.unmatched.join(', ')} ${n === 1 ? 'is' : 'are'} written as plain text: no mention names ` +
+            `${n === 1 ? 'it' : 'them'}, so nobody is notified. To mention, add to mentions (name_in_text, and ` +
+            'person: a member of the new chat); otherwise it is sent as written.',
+        }
+      : {}),
+    ...(msg.shown.length > 0
+      ? { mentions_summary: 'Mentions: ' + msg.shown.map((m) => JSON.stringify(m.name ?? m.person)).join(', ') }
+      : {}),
   };
 }
 
@@ -763,7 +790,9 @@ export function registerGroupChatTools(
         ' One confirmation covers both steps and is bound to the members, the topic and the exact message. The ' +
         'preview shows the topic, exactly who would be in the chat — each with their source (id, chat, caller or ' +
         'directory) and, from the directory, their email — and the exact message (text, format, rendered HTML and ' +
-        'each mention with the member it resolved to), so the user can check it all. ' +
+        'each mention with the member it resolved to), so the user can check it all. Above the message it adds ' +
+        'mentions_summary and, for any "@name" in the text that no mention covers (it would go out as plain text ' +
+        'and notify nobody), unmatched_mentions with a mention_warning — a warning, not a refusal. ' +
         CONFIRM_INJECTION_RULE +
         UNTRUSTED_DESCRIPTION_SUFFIX,
       // Destructive like teams_send_message: a first message, once posted, cannot be recalled.
@@ -834,6 +863,7 @@ export function registerGroupChatTools(
           msg === undefined
             ? undefined
             : {
+                ...mentionAbove(msg),
                 text: msg.text,
                 format: msg.format,
                 rendered_html: msg.content,
@@ -894,7 +924,7 @@ export function registerGroupChatTools(
           // The topic is the caller's own text: JSON-quoted all the same, so it reads as one value.
           summary:
             `Create ${topic !== undefined ? `group chat ${JSON.stringify(topic)}` : 'an untitled group chat'} with ${count}` +
-            (msg !== undefined ? ', then post its first message' : ''),
+            (msg !== undefined ? ', then post its first message' + unmatchedNote(msg.unmatched.length) : ''),
           account: me,
           target: 'new group chat',
           // Bound to the members, the topic and — with a message — its exact rendered content and mentions.
