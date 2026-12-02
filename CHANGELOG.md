@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.15.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.14.0...v0.15.0) (2026-12-02)
+
+
+### Features
+
+* **group-chat:** post the first message when creating a group chat, and prefer the exact 1:1 when sending ([#152](https://github.com/chrischall/microsoft-teams-mcp/issues/152)) ([88c2eb2](https://github.com/chrischall/microsoft-teams-mcp/commit/88c2eb2df245d1efee43467f8251aac3933f3c45))
+* **people:** look up a colleague's profile card with teams_get_profile ([#150](https://github.com/chrischall/microsoft-teams-mcp/issues/150)) ([47c0d5e](https://github.com/chrischall/microsoft-teams-mcp/commit/47c0d5e5fc899225a9f8b1446507bbfce83f1b3d))
+* **send:** attach files to teams_send_message and teams_edit_message ([#148](https://github.com/chrischall/microsoft-teams-mcp/issues/148)) ([1e007d3](https://github.com/chrischall/microsoft-teams-mcp/commit/1e007d3bffe19652c783e6c64dce326487a7c2fd))
+* **sharepoint:** open a shared file's link in Chrome when the browser needs to sign in ([#145](https://github.com/chrischall/microsoft-teams-mcp/issues/145)) ([4b2f0cc](https://github.com/chrischall/microsoft-teams-mcp/commit/4b2f0cccb6ed6b8454ef9ccb8bfeb45cf4314f29))
+
+
+### Bug Fixes
+
+* **auth:** say when to act during a token capture, report its step, and add teams_token_status ([#151](https://github.com/chrischall/microsoft-teams-mcp/issues/151)) ([27c751b](https://github.com/chrischall/microsoft-teams-mcp/commit/27c751be1ffefc523a7e71eec4848f44c20080af)), closes [#153](https://github.com/chrischall/microsoft-teams-mcp/issues/153)
+* **channels:** return a flat message list for channel reads and warn about unmatched [@mentions](https://github.com/mentions) ([#154](https://github.com/chrischall/microsoft-teams-mcp/issues/154)) ([3eae866](https://github.com/chrischall/microsoft-teams-mcp/commit/3eae866b44a188a107b1a088823f6664a1db10b5))
+* **deps:** patch uuid and cross-spawn security advisories ([#149](https://github.com/chrischall/microsoft-teams-mcp/issues/149)) ([dabcfb8](https://github.com/chrischall/microsoft-teams-mcp/commit/dabcfb87ed0e47ce7071bab5859770d1a401a6de))
+* **export:** refuse sender_email with markdown exports instead of looking up emails it never shows ([#156](https://github.com/chrischall/microsoft-teams-mcp/issues/156)) ([e81e663](https://github.com/chrischall/microsoft-teams-mcp/commit/e81e663e279c967184f458ded6d822cc5f6af02b))
+* **sharepoint:** fetch several shared files at once without losing one to a 30s timeout ([#147](https://github.com/chrischall/microsoft-teams-mcp/issues/147)) ([9a8e50d](https://github.com/chrischall/microsoft-teams-mcp/commit/9a8e50da0387871c574dc12acda44d2f7975c979))
+
+
+### Documentation
+
+* **group-chat:** say the retry guard keys on people and topic, not the message ([#159](https://github.com/chrischall/microsoft-teams-mcp/issues/159)) ([6ef008d](https://github.com/chrischall/microsoft-teams-mcp/commit/6ef008d3b091a4648a73842c5e82f7c7b623731b))
+
 ## [0.14.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.13.1...v0.14.0) (2026-11-30)
 
 
