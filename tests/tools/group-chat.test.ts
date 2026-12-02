@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestHarness, parseToolResult } from '@chrischall/mcp-utils/test';
 import { McpToolError, WriteOutcomeUnknownError } from '@chrischall/mcp-utils';
-import { registerGroupChatTools } from '../../src/tools/group-chat.js';
+import { registerGroupChatTools, resetPendingFirstMessages } from '../../src/tools/group-chat.js';
 import { UNTRUSTED_CONTENT_NOTE } from '../../src/tools/untrusted.js';
-import type { ChatServiceClient, RawConversation, RawThread } from '../../src/chatsvc.js';
+import type { ChatServiceClient, RawConversation, RawMessage, RawThread } from '../../src/chatsvc.js';
 import type { DirectoryPerson, SubstrateSearch } from '../../src/substrate.js';
 import { ME, fakeChatsvc, rawConv, rawMsg } from './fake-chatsvc.js';
 
@@ -726,11 +726,240 @@ describe('teams_create_group_chat', () => {
     expect(errorText(second)).toMatch(/403/);
   });
 
-  it('is a non-idempotent, non-destructive, open-world write whose description warns about what cannot be undone', async () => {
+  describe('with a first message (one action)', () => {
+    type Sent = { clientmessageid: string; content: string; properties: { mentions: string } };
+
+    /** fakeCreate, plus a chat service that stores what is posted so the read-back finds it — unless `failSend`. */
+    function fakeSend(opts: { failSend?: unknown; createFails?: unknown } = {}) {
+      const stored: RawMessage[] = [];
+      const sendMessage = vi.fn(async (conv: string, body: Sent) => {
+        if (opts.failSend !== undefined) throw opts.failSend;
+        stored.push({ ...rawMsg(T0 + 600_000, { text: body.content, fromMe: true, conv }), clientmessageid: body.clientmessageid });
+        return { id: String(T0 + 600_000) };
+      });
+      const f = fakeCreate({
+        overrides: {
+          sendMessage,
+          meDisplayName: vi.fn().mockResolvedValue('Me Myself'),
+          getMessages: vi.fn(async (id: string) => (id === NEW ? stored : [])),
+          ...(opts.createFails !== undefined ? { createGroupChat: vi.fn().mockRejectedValue(opts.createFails) } : {}),
+        },
+      });
+      return { ...f, sendMessage };
+    }
+
+    const ARGS = {
+      people: ['Greg King', SAM],
+      topic: 'Project Osprey',
+      message: 'Hi @Greg, welcome to **Osprey**',
+      format: 'markdown',
+      mentions: [{ name_in_text: '@Greg', person: 'Greg King' }],
+    };
+
+    beforeEach(() => resetPendingFirstMessages());
+
+    it('phase 1 previews members, topic and the exact rendered message, binding all three, and does nothing', async () => {
+      const { chatsvc, createGroupChat, sendMessage } = fakeSend();
+      const { preview } = await phaseOne(chatsvc, 'teams_create_group_chat', ARGS);
+      expect(preview?.confirmToken).toEqual(expect.any(String));
+      const willSend = preview?.preview?.willSend as Record<string, unknown>;
+      expect(willSend.members).toEqual([ME, GREG, SAM]);
+      expect(willSend.topic).toBe('Project Osprey');
+      const first = willSend.first_message as { content: string; mentions: string };
+      expect(first.content).toContain('<strong>Osprey</strong>');
+      expect(first.content).toContain('itemtype="http://schema.skype.com/Mention"');
+      expect(JSON.parse(first.mentions)).toEqual([expect.objectContaining({ mri: GREG })]);
+      const msg = preview?.preview?.first_message as Record<string, unknown>;
+      expect(msg.text).toBe(ARGS.message);
+      expect(msg.format).toBe('markdown');
+      expect(msg.rendered_html).toBe(first.content);
+      expect(fenced(msg.mentions)).toEqual([{ name_in_text: '@Greg', person: 'Greg King', name: 'King, Greg', mri: GREG }]);
+      expect(fenced(preview?.preview?.members)).toEqual([
+        { person: 'Greg King', mri: GREG, name: 'King, Greg', source: 'chat' },
+        { person: SAM, mri: SAM, source: 'id' },
+      ]);
+      expect(createGroupChat).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('flags an @name in the first message that no mention covers, and summarises the mentions, without blocking', async () => {
+      const { chatsvc, createGroupChat } = fakeSend();
+      const { preview } = await phaseOne(chatsvc, 'teams_create_group_chat', {
+        ...ARGS,
+        message: 'Hi @Greg and @Platform team, welcome',
+      });
+      expect(preview?.confirmToken).toEqual(expect.any(String));
+      const msg = preview?.preview?.first_message as Record<string, unknown>;
+      expect(msg.unmatched_mentions).toEqual(['@Platform']);
+      expect(msg.mention_warning).toMatch(/@Platform is written as plain text/);
+      expect(msg.mentions_summary).toBe('Mentions: "King, Greg"');
+      // The warning sits above the text in the preview.
+      expect(Object.keys(msg).indexOf('unmatched_mentions')).toBeLessThan(Object.keys(msg).indexOf('text'));
+      expect(String(preview?.preview?.action ?? '')).toMatch(/not a mention/);
+      expect(createGroupChat).not.toHaveBeenCalled();
+    });
+
+    it('adds no mention warning when every @name is a mention', async () => {
+      const { chatsvc } = fakeSend();
+      const { preview } = await phaseOne(chatsvc, 'teams_create_group_chat', ARGS);
+      const msg = preview?.preview?.first_message as Record<string, unknown>;
+      expect(msg.unmatched_mentions).toBeUndefined();
+      expect(msg.mention_warning).toBeUndefined();
+      expect(msg.mentions_summary).toBe('Mentions: "King, Greg"');
+    });
+
+    it('phase 2 creates the chat, then posts to the RETURNED id, and verifies each step', async () => {
+      const { chatsvc, createGroupChat, sendMessage } = fakeSend();
+      const { data } = await confirmed(chatsvc, 'teams_create_group_chat', ARGS);
+      expect(createGroupChat).toHaveBeenCalledTimes(1);
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendMessage.mock.calls[0]?.[0]).toBe(NEW);
+      expect(JSON.parse(sendMessage.mock.calls[0]![1].properties.mentions)).toEqual([expect.objectContaining({ mri: GREG })]);
+      expect(payload(data)).toMatchObject({
+        status: 'created',
+        conversation: { id: NEW, title: 'Project Osprey', kind: 'group' },
+        verified: true,
+        message: { status: 'sent', message_id: String(T0 + 600_000), verified: true },
+      });
+    });
+
+    it('a changed message, topic or member invalidates the confirmToken, and nothing is created', async () => {
+      for (const change of [{ message: 'Hi @Greg, something else' }, { topic: 'Project Heron' }, { people: ['Greg King', BEA] }]) {
+        const { chatsvc, createGroupChat, sendMessage } = fakeSend();
+        const h = await createTestHarness((server) => registerGroupChatTools(server, { chatsvc, substrate: fakeSubstrate().substrate }));
+        try {
+          const first = parseToolResult<PhaseOne>(await h.callTool('teams_create_group_chat', ARGS));
+          const second = await h.callTool('teams_create_group_chat', { ...ARGS, ...change, confirmToken: first.confirmToken });
+          const body = second.isError ? undefined : parseToolResult<PhaseOne>(second);
+          // Refused outright, or treated as a new phase 1 with a fresh token — never acted on.
+          expect(second.isError || (body?.confirmToken !== undefined && body.confirmToken !== first.confirmToken)).toBe(true);
+          expect(createGroupChat).not.toHaveBeenCalled();
+          expect(sendMessage).not.toHaveBeenCalled();
+        } finally {
+          await h.close();
+        }
+      }
+    });
+
+    it('refuses a mention matching no member of the new chat, before any preview', async () => {
+      const { chatsvc, createGroupChat } = fakeSend();
+      const { first } = await phaseOne(chatsvc, 'teams_create_group_chat', {
+        ...ARGS,
+        message: 'Hi @Bea',
+        format: 'text',
+        mentions: [{ name_in_text: '@Bea', person: 'Bea Example' }],
+      });
+      expect(first.isError).toBe(true);
+      expect(errorText(first)).toMatch(/Bea Example/);
+      expect(errorText(first)).toMatch(/no member/i);
+      expect(errorText(first)).toMatch(/error code: mention_no_member/);
+      expect(createGroupChat).not.toHaveBeenCalled();
+    });
+
+    it('refuses a mention matching several members, listing them', async () => {
+      const { chatsvc } = fakeSend();
+      const { first } = await phaseOne(
+        chatsvc,
+        'teams_create_group_chat',
+        {
+          people: ['Greg King', 'gary.solomon@example.test'],
+          message: 'Hi @G',
+          mentions: [{ name_in_text: '@G', person: 'g' }],
+        },
+        fakeSubstrate([GARY]).substrate,
+      );
+      expect(first.isError).toBe(true);
+      expect(errorText(first)).toMatch(/error code: mention_ambiguous/);
+      expect(errorText(first)).toContain(GREG);
+      expect(errorText(first)).toContain(GARY.mri);
+    });
+
+    it('accepts a mention by MRI only when it is a member', async () => {
+      const ok = await phaseOne(fakeSend().chatsvc, 'teams_create_group_chat', { ...ARGS, mentions: [{ name_in_text: '@Greg', person: GREG }] });
+      expect(ok.first.isError).toBeFalsy();
+      const bad = await phaseOne(fakeSend().chatsvc, 'teams_create_group_chat', { ...ARGS, mentions: [{ name_in_text: '@Greg', person: BEA }] });
+      expect(bad.first.isError).toBe(true);
+    });
+
+    it('reports "partial" with the conversation id and the error when the chat was created but the message failed', async () => {
+      const refusal = new McpToolError('Teams chat service returned HTTP 403.', { status: 403 });
+      const { chatsvc, createGroupChat } = fakeSend({ failSend: refusal });
+      const { second, data } = await confirmed(chatsvc, 'teams_create_group_chat', ARGS);
+      expect(second.isError).toBeFalsy();
+      const p = payload(data);
+      expect(p).toMatchObject({
+        status: 'partial',
+        conversation: { id: NEW, kind: 'group' },
+        verified: true,
+        message: { status: 'failed', error: expect.stringMatching(/403/) },
+      });
+      expect(p.retry).toMatchObject({ tool: 'teams_send_message', arguments: { conversation: NEW, text: ARGS.message, format: 'markdown' } });
+      expect((p.retry as { arguments: { mentions: unknown } }).arguments.mentions).toEqual([{ name_in_text: '@Greg', person: GREG }]);
+      expect(p.warning).toMatch(/do not call teams_create_group_chat/i);
+      expect(createGroupChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports "partial" with message status "unknown" when Teams did not confirm the post', async () => {
+      const { chatsvc } = fakeSend({ failSend: unknownOutcome('POST') });
+      const { data } = await confirmed(chatsvc, 'teams_create_group_chat', ARGS);
+      const p = payload(data);
+      expect(p).toMatchObject({ status: 'partial', conversation: { id: NEW }, message: { status: 'unknown' } });
+      expect(p.warning).toMatch(/teams_list_messages/);
+    });
+
+    it('a retry of the same call after a partial failure only sends — it never creates a second chat', async () => {
+      const refusal = new McpToolError('Teams chat service returned HTTP 503.', { status: 503 });
+      let fail = true;
+      const { chatsvc, createGroupChat, sendMessage } = fakeSend();
+      const realSend = sendMessage.getMockImplementation()!;
+      sendMessage.mockImplementation(async (conv: string, body: Sent) => {
+        if (fail) throw refusal;
+        return realSend(conv, body);
+      });
+      expect(payload((await confirmed(chatsvc, 'teams_create_group_chat', ARGS)).data).status).toBe('partial');
+
+      fail = false;
+      const { preview, data } = await confirmed(chatsvc, 'teams_create_group_chat', ARGS);
+      expect(preview?.preview?.action).toMatch(/^Send the first message .*NOT created again/);
+      expect(String(preview?.preview?.path)).toContain(encodeURIComponent(NEW));
+      expect(JSON.stringify(preview)).toMatch(/already created/i);
+      expect(createGroupChat).toHaveBeenCalledTimes(1);
+      expect(sendMessage.mock.calls.at(-1)?.[0]).toBe(NEW);
+      expect(payload(data)).toMatchObject({ status: 'sent', conversation: { id: NEW }, message: { status: 'sent', verified: true } });
+
+      // Done: a third identical call is a NEW chat again (the pending send was cleared).
+      const third = await phaseOne(chatsvc, 'teams_create_group_chat', ARGS);
+      expect(third.preview?.preview?.action).toMatch(/^Create group chat/);
+    });
+
+    it('sends nothing when Teams did not confirm the create', async () => {
+      const { chatsvc, sendMessage } = fakeSend({ createFails: unknownOutcome('POST') });
+      const { data } = await confirmed(chatsvc, 'teams_create_group_chat', ARGS);
+      const p = payload(data);
+      expect(p).toMatchObject({ status: 'unknown', message: { status: 'not_sent' } });
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('without a message behaves exactly as before: no message key, nothing posted', async () => {
+      const { chatsvc, sendMessage } = fakeSend();
+      const { preview, data } = await confirmed(chatsvc, 'teams_create_group_chat', { people: [GREG, SAM] });
+      expect(preview?.preview?.willSend).toEqual({ members: [ME, GREG, SAM] });
+      expect(payload(data)).not.toHaveProperty('message');
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('refuses mentions or a format without a message', async () => {
+      const { first } = await phaseOne(fakeSend().chatsvc, 'teams_create_group_chat', { people: [GREG, SAM], mentions: ARGS.mentions });
+      expect(first.isError).toBe(true);
+    });
+  });
+
+  it('is a non-idempotent, open-world write whose description warns about what cannot be undone', async () => {
     const h = await createTestHarness((server) => registerGroupChatTools(server, { chatsvc: fakeCreate().chatsvc, substrate: fakeSubstrate().substrate }));
     try {
       const tool = (await h.client.listTools()).tools.find((t) => t.name === 'teams_create_group_chat')!;
-      expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+      // Destructive since it can post a first message, which cannot be recalled (as teams_send_message is).
+      expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
       expect(tool.description).toMatch(/cannot be deleted/);
       expect(tool.description).toMatch(/teams_send_message/);
       expect(tool.description).toMatch(/confirmToken/);

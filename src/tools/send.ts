@@ -38,10 +38,20 @@ import {
   type MentionTarget,
   type QuotedMessage,
 } from '../compose.js';
-import { htmlToText, localIsoTime, normaliseMessage, SELF_CHAT, senderMri } from '../model.js';
-import { resolveListed } from './conversation.js';
+import {
+  htmlToText,
+  localIsoTime,
+  matchConversations,
+  normaliseMessage,
+  SELF_CHAT,
+  SELF_CHAT_ALIASES,
+  senderMri,
+  summariseAll,
+} from '../model.js';
+import { resolveConversation, resolveListed } from './conversation.js';
+import { enrichTitles } from './titles.js';
 import { wrapApiError } from './errors.js';
-import { personMri, recentSenders } from './people.js';
+import { MRI, normaliseName, personMri, recentSenders } from './people.js';
 import { CHANNEL_ID, checkMentions, mentionScope, scopeById, scopeByName, type MentionScope, type ResolvedMention } from './mention-check.js';
 import {
   THIRD_PARTY_NAMES_NOTE,
@@ -91,6 +101,11 @@ export interface Target {
   kind: string;
   /** An untitled group chat's participants (its title names the first three), or an untitled 1:1's other person. */
   participants?: string[];
+  /**
+   * When a person's name picked their 1:1 over other matches (`preferOneOnOne`),
+   * the other conversations it matched — shown, so the caller can see the choice.
+   */
+  other_matches?: { id: string; title: string; kind: string }[];
 }
 
 export const mentionArg = z.object({
@@ -118,6 +133,7 @@ export async function resolveTarget(
   conversation: string,
   me: string,
   verb = 'post to',
+  opts: { preferOneOnOne?: boolean } = {},
 ): Promise<Target> {
   if (conversation === SELF_CHAT) return { id: SELF_CHAT, title: 'Notes (self-chat)', kind: 'self' };
   if (conversation.startsWith('48:')) {
@@ -126,6 +142,32 @@ export async function resolveTarget(
     });
   }
   const raw = await chatsvc.listConversations();
+  const isName = !SELF_CHAT_ALIASES.has(conversation.trim().toLowerCase()) && !raw.some((c) => c.id === conversation);
+  if (opts.preferOneOnOne && isName) {
+    // A person's name: their 1:1 wins over group chats and channels that also
+    // match it — but only when the name is EXACTLY that one 1:1's person
+    // (ignoring case and "Last, First" order). The rest are listed, not hidden.
+    const titled = await enrichTitles(chatsvc, raw, me, summariseAll(raw, me));
+    const q = normaliseName(conversation);
+    const exact = titled.filter(
+      (t) => t.kind === 'oneOnOne' && (normaliseName(t.title) === q || (t.participants ?? []).some((p) => normaliseName(p) === q)),
+    );
+    if (exact.length === 1) {
+      const one = exact[0];
+      const others = matchConversations(titled, conversation)
+        .filter((m) => m.id !== one.id)
+        .map((m) => ({ id: m.id, title: m.title, kind: m.kind }));
+      return {
+        id: one.id,
+        title: one.title,
+        kind: one.kind,
+        ...(one.participants !== undefined ? { participants: one.participants } : {}),
+        ...(others.length > 0 ? { other_matches: others } : {}),
+      };
+    }
+    const s = resolveConversation(titled, conversation, verb);
+    return { id: s.id, title: s.title, kind: s.kind, ...(s.participants !== undefined ? { participants: s.participants } : {}) };
+  }
   const s = await resolveListed(chatsvc, raw, me, conversation, verb);
   return { id: s.id, title: s.title, kind: s.kind, ...(s.participants !== undefined ? { participants: s.participants } : {}) };
 }
@@ -315,7 +357,9 @@ export function registerSendTools(
         'post opens with a quote of it. quote quote-replies a message in any conversation. Pass reply_to ' +
         'or quote only when the user asked for a reply or a quote; when the request is ambiguous (they ' +
         'mention a message\'s timestamp, or say "reply" in a chat), ask them whether they want it quoted ' +
-        'rather than guessing. mentions @-mention people: name_in_text must appear ' +
+        'rather than guessing. A conversation given as a person\'s exact name (either "First Last" or "Last, First") goes to ' +
+        'your 1:1 with them even when group chats also match; the preview and result list those other matches ' +
+        '(other_matches). mentions @-mention people: name_in_text must appear ' +
         'in text, and person is an MRI or a display name matched among recent senders (ambiguous names ' +
         `are refused with the candidates). conversation "${SELF_CHAT}" (or "notes" / "self") is the user's own notes self-chat — ` +
         'use it to try this tool without anyone else seeing; other 48: system conversations are refused. ' +
@@ -380,7 +424,8 @@ export function registerSendTools(
         }
         const text = givenText ?? '';
         const [me, meName] = await Promise.all([chatsvc.meMri(), chatsvc.meDisplayName()]);
-        const target = await resolveTarget(chatsvc, conversation, me);
+        // A person's name prefers their 1:1 (the other matches are listed in the preview).
+        const target = await resolveTarget(chatsvc, conversation, me, 'post to', { preferOneOnOne: true });
         // Every file is read, vetted and hashed on BOTH calls; nothing is uploaded here.
         const plan = attachments !== undefined ? await planAttachments(chatsvc, attach, target, attachments, me) : undefined;
         const inChannel = target.kind === 'channel';

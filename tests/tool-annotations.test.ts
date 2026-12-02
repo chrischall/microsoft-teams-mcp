@@ -100,11 +100,11 @@ describe('every tool declares what it does', () => {
     });
   });
 
-  it('publishes teams_create_group_chat as non-destructive but non-idempotent (a repeat makes a second chat)', async () => {
+  it('publishes teams_create_group_chat as destructive (its optional first message cannot be recalled, as with teams_send_message) and non-idempotent (a repeat makes a second chat)', async () => {
     const tool = (await servedTools()).find((t) => t.name === 'teams_create_group_chat');
     expect(tool?.annotations).toMatchObject({
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: false,
       openWorldHint: true,
     });

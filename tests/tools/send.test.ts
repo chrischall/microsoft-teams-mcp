@@ -306,6 +306,53 @@ describe('teams_send_message — confirm gate', () => {
 });
 
 describe('teams_send_message — conversation', () => {
+  describe("a person's name that matches their 1:1 and group chats", () => {
+    const ME_OID = ME.slice('8:orgid:'.length);
+    const PAT = '8:orgid:00000000-0000-0000-0000-0000000000e5';
+    const ONE = `19:${ME_OID}_00000000-0000-0000-0000-0000000000e5@unq.gbl.spaces`;
+    const G1 = '19:patclub0001@thread.v2';
+    const G2 = '19:patlunch0001@thread.v2';
+    function patChats() {
+      const one = rawConv(ONE, { at: T0 });
+      const convs = [
+        { ...one, lastMessage: { ...one.lastMessage, from: FROM(PAT), imdisplayname: 'Example, Pat' } },
+        rawConv(G1, { topic: 'Pat Example fan club', at: T0 }),
+        rawConv(G2, { topic: 'Lunch with Pat Example', at: T0 }),
+      ];
+      const sendMessage = vi.fn(async (_conv: string, _body: unknown) => ({ id: String(T0 + 10 * MIN) }));
+      const chatsvc = fakeChatsvc(convs, {
+        meDisplayName: vi.fn().mockResolvedValue('Me Myself'),
+        sendMessage,
+        getMessages: vi.fn(async () => []),
+      });
+      return { chatsvc, sendMessage };
+    }
+
+    it('prefers the exact 1:1 and still lists the other matches in the preview and the result', async () => {
+      const { chatsvc, sendMessage } = patChats();
+      const { preview, data } = await sendConfirmed(chatsvc, { conversation: 'Pat Example', text: 'hi' });
+      const conv = fenced(preview?.preview?.conversation) as Record<string, unknown>;
+      expect(conv.id).toBe(ONE);
+      expect(conv.kind).toBe('oneOnOne');
+      expect((conv.other_matches as { id: string }[]).map((m) => m.id).sort()).toEqual([G1, G2].sort());
+      expect(sendMessage.mock.calls[0]?.[0]).toBe(ONE);
+      expect((payload(data).conversation as { other_matches?: unknown[] }).other_matches).toHaveLength(2);
+    });
+
+    it('matches the name in either order ("Example, Pat")', async () => {
+      const { chatsvc, sendMessage } = patChats();
+      await sendConfirmed(chatsvc, { conversation: 'example, pat', text: 'hi' });
+      expect(sendMessage.mock.calls[0]?.[0]).toBe(ONE);
+    });
+
+    it('still refuses a partial name that is not exactly the 1:1 person', async () => {
+      const { chatsvc, sendMessage } = patChats();
+      const { first } = await sendConfirmed(chatsvc, { conversation: 'Pat', text: 'hi' });
+      expect(first.isError).toBe(true);
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
   it('resolves a conversation by name', async () => {
     const { chatsvc, sendMessage } = fakeWith();
     await sendConfirmed(chatsvc, { conversation: 'project falcon', text: 'hi' });
