@@ -482,7 +482,10 @@ describe('teams_send_message — mentions and emoji', () => {
     expect(JSON.parse(body.properties.mentions as string)).toEqual([
       { '@type': 'http://schema.skype.com/Mention', itemid: '0', mri: OTHER, mentionType: 'person', displayName: 'Bea' },
     ]);
-    expect(fenced(preview?.preview?.mentions)).toEqual([{ name_in_text: 'Bea', person: 'Bea Example', mri: OTHER }]);
+    // No member list here (getThread is not stubbed), so membership is "unknown".
+    expect(fenced(preview?.preview?.mentions)).toEqual([
+      { name_in_text: 'Bea', person: 'Bea Example', mri: OTHER, mention_type: 'person', name: 'Bea Example', in_conversation: 'unknown' },
+    ]);
   });
 
   it('takes an MRI as-is', async () => {

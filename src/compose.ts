@@ -229,6 +229,15 @@ function placeMentions(text: string, mentions: readonly MentionTarget[]): { star
   return placed.sort((a, b) => a.start - b.start);
 }
 
+/**
+ * Where each mention will sit in `text` — `[start, end)` — exactly as
+ * {@link renderMessageHtml} places them (so a preview can tell which "@name"s
+ * no mention covers). Throws as rendering does when one is not in the text.
+ */
+export function mentionRanges(text: string, mentions: readonly MentionTarget[]): [number, number][] {
+  return placeMentions(text, mentions).map((p) => [p.start, p.end]);
+}
+
 const mentionSpan = (n: number, shown: string): string =>
   `<span itemscope itemtype="http://schema.skype.com/Mention" itemid="${n}">${escapeHtml(shown)}</span>`;
 

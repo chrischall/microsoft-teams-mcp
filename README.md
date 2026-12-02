@@ -334,11 +334,19 @@ Everything is optional — by default the token is captured from your browser.
   (`[{href, text}]`, each link with the text it was shown as). A plain
   message has none of the three: its `text` says everything. In `text` a
   numbered list keeps its numbers (`1. `, `2. `) and a bulleted one its `- `.
-  A channel comes back as threads (root post + replies).
+  A channel comes back as threads (root post + replies) AND, in `full` and
+  `compact`, as a flat `messages` list — roots and replies in time order,
+  each with `thread_root_id` (a root's own id) — so reading `messages` works
+  the same for a chat and a channel. Every result has `message_count` (the
+  messages read); a window with nothing in it says `message_count: 0` and
+  `messages: []`, never an absent key. A channel read with `since` and
+  `format: "compact"` looks like
+  `{ conversation, unread_count, message_count: 4, messages: [{ id, time, sender, text, thread_root_id }, …], threads: [{ root, replies }, …], next_cursor, … }`.
   A thread whose root post is older than the window (a reply came in after
   `since`, `limit` or `after_message_id` cut the read) still shows its root:
-  it is fetched by id and marked `outside_window: true` — context only, not
-  counted in `unread_count` or `message_count` and never the `next_cursor`.
+  it is fetched by id and marked `outside_window: true` — context only: in
+  `threads` but not in the flat `messages`, not counted in `unread_count` or
+  `message_count` and never the `next_cursor`.
   Up to 25 roots are fetched per call (shared by every conversation it
   reads, newest threads first); one past that, or one that cannot be
   fetched, is `{ id, missing: true }`.
@@ -402,7 +410,10 @@ Everything is optional — by default the token is captured from your browser.
 - `teams_list_unread_messages` — every unread message across your chats and channels,
   grouped by conversation, most recent first (or, with `from`, one
   oldest-first list across them all — see
-  [Paging from a time](#paging-from-a-time)). Filter by `kinds` (`chat`,
+  [Paging from a time](#paging-from-a-time)). Each conversation carries
+  `message_count` and, like `teams_list_messages`, a channel's unread posts
+  both flat (`messages`, each with `thread_root_id`) and as `threads`.
+  Filter by `kinds` (`chat`,
   `channel`, `meeting`, `oneOnOne`) or `query` (title, channel or team
   name, an untitled chat's participant name, or the last-message preview —
   each conversation then carries `match_reason`, as in `teams_list_conversations`);
@@ -704,9 +715,34 @@ Everything is optional — by default the token is captured from your browser.
   `warning` saying what it does (a thread reply in a channel, a quote in a
   chat). The fenced details of the quoted message are in `quoted_message`.
   `mentions`
-  @-mentions people by MRI or by a display name matched among the
+  @-mentions people by MRI (a bare Entra object id is taken as
+  `8:orgid:<id>`) or by a display name matched among the
   conversation's recent senders (an ambiguous name is refused with the
-  candidates). The result says whether the post was found again by reading
+  candidates). To mention a channel, pass the channel's id
+  (`19:…@thread.tacv2`) or its exact name as `person` — the channel being
+  posted to, or its team (by its team thread id or name); that produces the
+  mention Teams stores when you type @ChannelName. The preview checks the
+  mentions, best-effort and without a lookup per mention:
+  - `unmatched_mentions` (with `mention_warning`), shown above the text:
+    each "@name" in the text that no mention covers — it goes out as plain
+    text and notifies nobody. It is a warning; confirming still sends. An
+    "@" counts when it starts a word and a letter follows (so `a@b.com` and
+    `@3pm` do not), outside URLs and code; the name is the longest known
+    display name (recent senders, the mentions, the channel and team) the
+    text continues with, else one word (letters/digits joined by `.` or
+    `-`). "Hi @Platform Ops team and @Alice" with only Alice mentioned, in
+    the Platform Ops channel, gives `["@Platform Ops"]`; elsewhere
+    `["@Platform"]`.
+  - `mentions_summary`, one line: `Mentions: "Alice Example", "Platform Ops" (channel)`.
+  - per mention: `mention_type` (`person`, `channel` or `team`), the resolved
+    display `name` when known, the `mri`, and for a person `in_conversation`
+    — `true`/`false` from a chat's member list (a 1:1 from its id), or
+    `"unknown"` when it cannot be read; in a channel only someone who posted
+    lately is known to be in it, anyone else is `"unknown"`. Emails are not
+    looked up.
+  - `mention_notes` when a person is not a member of the chat, or a
+    channel mention names a different channel than the one posted to.
+  The result says whether the post was found again by reading
   the conversation back (`verified`).
   `attachments` sends files with the message — up to 10, each at most
   100 MiB, any type — and `text` may then be left out. Each item is exactly
@@ -736,7 +772,9 @@ Everything is optional — by default the token is captured from your browser.
 - `teams_edit_message` — replace the text of one of your own messages:
   `conversation`, `message_id` (one you sent — someone else's, a deleted
   message or a system event is refused before any preview), `text`, and
-  `format` / `mentions` as for `teams_send_message`. A quote-reply keeps its
+  `format` / `mentions` as for `teams_send_message` (the preview checks the
+  mentions the same way: `unmatched_mentions`, `mentions_summary`,
+  `mention_notes`). A quote-reply keeps its
   quote. The preview shows the current text, the new text and the exact HTML
   that will replace it; text that renders exactly as the message already
   does, mentioning the same people, changes nothing (`status: "unchanged"`). The message is read back to

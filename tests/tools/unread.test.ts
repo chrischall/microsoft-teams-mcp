@@ -173,7 +173,12 @@ describe('teams_list_unread_messages', () => {
     const { data } = await call(chatsvcWith());
 
     const ch = entry(data, CHANNEL);
-    expect(ch).not.toHaveProperty('messages');
+    // The same posts flat too, each naming its thread; the missing root is not one of them.
+    expect((ch as unknown as { messages: { text: string; thread_root_id: string }[] }).messages.map((m) => m.text)).toEqual([
+      'reply to old root',
+      'new post',
+      'reply to new post',
+    ]);
     expect(ch.conversation).toMatchObject({ kind: 'channel', title: 'Design', team: 'Platform Team' });
     expect(ch.threads).toHaveLength(2);
     expect(ch.threads![0].root).toEqual({ id: String(T0 - 10 * MIN), missing: true });
