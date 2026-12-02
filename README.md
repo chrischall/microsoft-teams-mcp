@@ -669,7 +669,8 @@ Everything is optional — by default the token is captured from your browser.
   then one record per message, oldest first, each carrying its conversation's
   `id`, `kind`, `title`, `team` (channels) and `participants` (chats: the
   people seen writing, other than you), the sender's `senderMri` (and, with
-  `sender_email: true`, `senderEmail`, looked up as for `teams_list_messages`)
+  `sender_email: true`, `senderEmail`, looked up as for `teams_list_messages`;
+  jsonl only — `sender_email` with `format: "markdown"` is refused)
   and the message's `content_html`,
   `mentions` and `links` when it has them — or `format: "markdown"` for readable
   transcripts, channels threaded under their root posts, a formatted message
