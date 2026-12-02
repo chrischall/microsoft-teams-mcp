@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.1](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.15.0...v0.15.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **browser:** open tabs in the default browser or TEAMS_BROWSER, not always Chrome ([#160](https://github.com/chrischall/microsoft-teams-mcp/issues/160)) ([8e01f23](https://github.com/chrischall/microsoft-teams-mcp/commit/8e01f239071ceb0b7fd70c09a287079dd169e8c1))
+
 ## [0.15.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.14.0...v0.15.0) (2026-12-02)
 
 
