@@ -79,6 +79,8 @@
  */
 import { fetchBounded, McpToolError, parseBoolEnv } from '@chrischall/mcp-utils';
 import { describeTransportFailure } from './network-error.js';
+import { captureWithFeedback, tokenStatusOf, whileWaitingGuidance, type TokenStatus } from './capture-feedback.js';
+import { captureWindowMs } from './capture-window.js';
 import { createCapturedTokenManager, type TokenManager } from '@chrischall/mcp-utils/session';
 import { createSubstrateTokenCache } from './substrate-token-cache.js';
 
@@ -106,9 +108,9 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 /** Capture lazily, so boot never loads the bridge (see `sharepoint.ts`). */
-async function captureSubstrateTokenLazily(): Promise<string> {
+async function captureSubstrateTokenLazily(windowMs?: number): Promise<string> {
   const mod = await import('./substrate-auth.js');
-  return mod.captureSubstrateTokenViaFetchproxy();
+  return mod.captureSubstrateTokenViaFetchproxy(undefined, windowMs);
 }
 
 export interface SubstrateSearchRequest {
@@ -180,6 +182,10 @@ export interface SubstrateSearch {
   isConfigured(): boolean;
   searchMessages(req: SubstrateSearchRequest, opts?: { force?: boolean }): Promise<SubstratePage>;
   suggestPeople(text: string, opts?: { size?: number; force?: boolean }): Promise<DirectoryPerson[]>;
+  /** Whether a token is held and until when, without capturing (`teams_token_status`). */
+  tokenStatus?(): TokenStatus;
+  /** Hold a token, capturing with `windowMs` if none is (`teams_token_status` with wait). */
+  ensureToken?(opts?: { windowMs?: number }): Promise<void>;
 }
 
 /** `sent>=` takes an unquoted ISO date-time (a quoted one was mis-read live); whole seconds, rounded down. */
@@ -420,8 +426,8 @@ const PEOPLE: Lookup = { url: SUBSTRATE_SUGGESTIONS_URL, service: 'Substrate peo
 
 export interface SubstrateClientOptions {
   env?: NodeJS.ProcessEnv;
-  /** Injected for tests so no suite ever touches the real bridge. */
-  captureToken?: () => Promise<string>;
+  /** Injected for tests so no suite ever touches the real bridge. Given the capture window in ms. */
+  captureToken?: (windowMs: number) => Promise<string>;
   fetchImpl?: typeof fetch;
 }
 
@@ -434,16 +440,30 @@ export class SubstrateClient implements SubstrateSearch {
    * refused (401), and how; cleared by a successful capture.
    */
   #captureFailure: { at: number; error: unknown } | null = null;
+  readonly #env: NodeJS.ProcessEnv;
+  /** A longer capture window for a deliberate prime (`ensureToken({ windowMs })`), while it runs. */
+  #windowOverride: number | undefined;
 
   constructor(opts: SubstrateClientOptions = {}) {
     const env = opts.env ?? process.env;
+    this.#env = env;
     const capture = opts.captureToken ?? captureSubstrateTokenLazily;
     // A receiver-safe wrapper, never the bare global (see `sharepoint.ts`).
     this.#fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
 
+    // Progress while waiting, and a failure that names its step and how long it
+    // waited (`capture-feedback.ts`). No nudge: nothing but a search the person
+    // runs makes the page call the search service, and opening a tab does not.
     const recapture = async (): Promise<string> => {
       try {
-        const token = await capture();
+        const windowMs = this.#windowOverride ?? captureWindowMs(env);
+        const previous = this.#storedExpiry() ?? this.#memoryExpiry();
+        const token = await captureWithFeedback({
+          token: 'substrate',
+          windowMs,
+          capture: () => capture(windowMs),
+          ...(previous !== null ? { previousExpiresAt: previous } : {}),
+        });
         this.#captureFailure = null;
         return token;
       } catch (error) {
@@ -468,6 +488,45 @@ export class SubstrateClient implements SubstrateSearch {
   /** Whether a token could be obtained at all (the bridge is not disabled). */
   isConfigured(): boolean {
     return this.#configError === null;
+  }
+
+  /**
+   * Hold a token — this process's, the disk cache's, or a fresh capture with
+   * `windowMs` (for this call only). Skips the failed-capture cooldown: it is
+   * the deliberate "prime the token" path.
+   */
+  async ensureToken(opts: { windowMs?: number } = {}): Promise<void> {
+    if (this.#configError) throw this.#configError;
+    this.#windowOverride = opts.windowMs;
+    try {
+      await this.#manager.getAccessToken();
+    } finally {
+      this.#windowOverride = undefined;
+    }
+  }
+
+  /** Whether a token is held and until when, WITHOUT capturing. Never the token itself. */
+  tokenStatus(): TokenStatus {
+    return tokenStatusOf('substrate', {
+      source: 'browser capture',
+      memoryExpiresAt: this.#memoryExpiry(),
+      storedExpiresAt: this.#storedExpiry(),
+    });
+  }
+
+  #memoryExpiry(): number | null {
+    const at = this.#manager.getExpiresAt();
+    return Number.isFinite(at) && at > 0 ? at : null;
+  }
+
+  /** The disk cache's expiry, or `null`. Never throws. */
+  #storedExpiry(): number | null {
+    try {
+      const at = createSubstrateTokenCache(this.#env)?.load()?.expiresAt;
+      return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : null;
+    } catch {
+      return null;
+    }
   }
 
   async searchMessages(req: SubstrateSearchRequest, opts: { force?: boolean } = {}): Promise<SubstratePage> {
@@ -553,7 +612,7 @@ function checkStatus(status: number, lookup: Lookup): void {
     throw new McpToolError('Substrate rejected the search token (401) even after a fresh capture.', {
       status,
       kind: 'credential_rejected',
-      hint: 'Run a search in a signed-in Teams tab to mint a fresh Substrate token, then retry.',
+      hint: whileWaitingGuidance('substrate', captureWindowMs()),
     });
   }
   if (status === 429) {

@@ -18,6 +18,7 @@
  */
 import { captureBearerHeader } from '@chrischall/mcp-utils/fetchproxy';
 import { captureWindowMs } from './capture-window.js';
+import { whileWaitingGuidance } from './capture-feedback.js';
 import { bridgeScopedTransport, getWsPort } from './auth-fetchproxy.js';
 import { BRIDGE_TRUST_DOMAINS, RECAP_CAPTURE_DECL } from './bridge-scope.js';
 import { PACKAGE_NAME, VERSION } from './version.js';
@@ -29,19 +30,20 @@ export { RECAP_CAPTURE_DECL } from './bridge-scope.js';
  * Returns the bare token (no `Bearer ` prefix).
  */
 export async function captureRecapTokenViaFetchproxy(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const windowMs = captureWindowMs(env);
   return captureBearerHeader({
     // The one bridge scope every capture of this server declares (`bridge-scope.ts`).
     captures: [{ ...RECAP_CAPTURE_DECL }],
     domains: [...BRIDGE_TRUST_DOMAINS],
-    windowMs: captureWindowMs(env),
+    windowMs,
     port: getWsPort(),
     serverName: PACKAGE_NAME,
     version: VERSION,
     what: 'a Teams meeting-recap token',
+    // The click has to happen WHILE the capture waits: see `capture-feedback.ts`.
     guidance:
-      "In a signed-in teams.cloud.microsoft tab, open any meeting chat and click its Recap tab — that is what " +
-      'makes Teams call its meeting-recap service, where the token is read from — then retry. If the ContextMint ' +
-      'Bridge asks to re-pair microsoft-teams-mcp, approve it once: the recap capture is new to its scope.',
+      whileWaitingGuidance('recap', windowMs) +
+      ' If the ContextMint Bridge asks to re-pair microsoft-teams-mcp, approve it once: the recap capture is new to its scope.',
     createTransport: bridgeScopedTransport(env),
   });
 }

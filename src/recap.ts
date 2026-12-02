@@ -41,6 +41,8 @@ import { fetchBounded, McpToolError, parseBoolEnv, readEnvVar } from '@chrischal
 import { createCapturedTokenManager, type TokenManager } from '@chrischall/mcp-utils/session';
 import type { RawThread } from './chatsvc.js';
 import { describeTransportFailure } from './network-error.js';
+import { whileWaitingGuidance } from './capture-feedback.js';
+import { captureWindowMs } from './capture-window.js';
 import { createRecapTokenCache } from './recap-token-cache.js';
 
 /** The MCPS region this tenant was verified on. */
@@ -370,7 +372,7 @@ function checkStatus(status: number): void {
     throw new McpToolError('The Teams meeting-recap service rejected the recap token (401) even after a fresh capture.', {
       status,
       kind: 'credential_rejected',
-      hint: "Open a meeting chat's Recap tab in a signed-in Teams tab to mint a fresh recap token, then retry.",
+      hint: whileWaitingGuidance('recap', captureWindowMs()),
     });
   }
   if (status === 403) {

@@ -1,4 +1,8 @@
 /**
+ * Two local-only browser openers: a shared SharePoint file's link
+ * (`browserOpener`, below) and the Teams web app for a token capture
+ * (`teamsTabNudger`, at the end of this file).
+ *
  * Open a shared SharePoint file's link in the user's browser, so the browser
  * signs in to that SharePoint host.
  *
@@ -17,6 +21,7 @@
  */
 import { execFile } from 'node:child_process';
 import { parseBoolEnv } from '@chrischall/mcp-utils';
+import { isHostedEnv } from '@chrischall/mcp-utils/export';
 import { isSharePointHost } from './bridge-scope.js';
 
 /** Run a program with arguments, no shell; rejects on failure. */
@@ -81,6 +86,58 @@ export function browserOpener(
     const [file, args] = commandFor(platform, url)!;
     try {
       await run(file, args);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+/** The Teams web app: a fresh load of it makes the page call the chat service. */
+export const TEAMS_WEB_URL = 'https://teams.cloud.microsoft/';
+
+/** At most one Teams tab is opened per this long, however many captures ask (10 minutes). */
+export const NUDGE_COOLDOWN_MS = 10 * 60 * 1000;
+
+/**
+ * The nudge for a chat-service token capture on a LOCAL install: open the Teams
+ * web app in a new tab as the capture starts waiting. A capture resolves only on
+ * a chat-service request the page makes WHILE it waits (`capture-feedback.ts`),
+ * and an idle tab makes none — but a page that is loading lists its chats
+ * through the chat service at once, inside the window, with no one at the
+ * keyboard. Resolves `true` when the OS accepted the url; never throws.
+ *
+ * `null` (no nudge) when:
+ *   - the install is hosted (`isHostedEnv`: `MCP_DATA_DIR` / `MCP_BLOB_BASE_URL`
+ *     set) — the browser is not on this machine, and a server must never open
+ *     programs on its host;
+ *   - `TEAMS_OPEN_TEAMS_TAB=false` (opt-out; default on locally);
+ *   - `TEAMS_DISABLE_FETCHPROXY` is set (nothing is ever captured);
+ *   - the platform has no opener.
+ *
+ * Rate-limited to one tab per {@link NUDGE_COOLDOWN_MS}, so a burst of failing
+ * captures cannot open a tab each. The url is a constant: nothing from a
+ * message or a caller ever reaches the OS here.
+ */
+export function teamsTabNudger(
+  opts: { platform?: NodeJS.Platform | string; run?: RunCommand; env?: NodeJS.ProcessEnv; now?: () => number } = {},
+): (() => Promise<boolean>) | null {
+  const env = opts.env ?? process.env;
+  if (isHostedEnv(env)) return null;
+  if (!parseBoolEnv('TEAMS_OPEN_TEAMS_TAB', { env, default: true })) return null;
+  if (parseBoolEnv('TEAMS_DISABLE_FETCHPROXY', { env })) return null;
+  const platform = opts.platform ?? process.platform;
+  const command = commandFor(platform, TEAMS_WEB_URL);
+  if (command === null) return null;
+  const run = opts.run ?? runCommand;
+  const now = opts.now ?? Date.now;
+  let last: number | undefined;
+  return async () => {
+    const t = now();
+    if (last !== undefined && t - last < NUDGE_COOLDOWN_MS) return false;
+    last = t;
+    try {
+      await run(command[0], command[1]);
       return true;
     } catch {
       return false;

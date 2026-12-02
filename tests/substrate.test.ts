@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TokenCaptureError } from '../src/capture-feedback.js';
 import { describe, expect, it, vi } from 'vitest';
 import { McpToolError } from '@chrischall/mcp-utils';
 import {
@@ -39,7 +42,7 @@ function responseOf(results: unknown[], extra: Record<string, unknown> = {}): un
   return { EntitySets: [{ ResultSets: [{ Total: results.length, MoreResultsAvailable: false, Results: results, ...extra }] }] };
 }
 
-function client(fetchImpl: FetchMock, capture: () => Promise<string> = async () => jwt(), env = ENV) {
+function client(fetchImpl: FetchMock, capture: (windowMs?: number) => Promise<string> = async () => jwt(), env = ENV) {
   return new SubstrateClient({ env, captureToken: capture, fetchImpl: fetchImpl as unknown as typeof fetch });
 }
 
@@ -517,5 +520,59 @@ describe('SubstrateClient.suggestPeople', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('SubstrateClient token cache, status and priming', () => {
+  const okSearch = () => vi.fn(async () => json(responseOf([])));
+
+  it('reuses a cached token across clients (a restart) until it is close to expiring', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'teams-substrate-'));
+    const env = { TEAMS_SUBSTRATE_TOKEN_FILE: join(dir, 'substrate-token.json') } as NodeJS.ProcessEnv;
+    const first = vi.fn(async () => jwt(3000));
+    await client(okSearch(), first, env).searchMessages({ query: 'x', from: 0, size: 1 });
+    expect(first).toHaveBeenCalledTimes(1);
+
+    const second = vi.fn(async () => jwt(3000));
+    const c2 = client(okSearch(), second, env);
+    expect(c2.tokenStatus()).toMatchObject({ held: true, from: 'disk cache' });
+    await c2.searchMessages({ query: 'x', from: 0, size: 1 });
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it('re-captures once the cached token is inside the 5-minute refresh margin', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'teams-substrate-'));
+    const env = { TEAMS_SUBSTRATE_TOKEN_FILE: join(dir, 'substrate-token.json') } as NodeJS.ProcessEnv;
+    await client(okSearch(), async () => jwt(240), env).searchMessages({ query: 'x', from: 0, size: 1 });
+
+    const fresh = vi.fn(async () => jwt(3000));
+    const c2 = client(okSearch(), fresh, env);
+    expect(c2.tokenStatus()).toMatchObject({ held: false });
+    await c2.searchMessages({ query: 'x', from: 0, size: 1 });
+    expect(fresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('primes with the given window, bypassing the failed-capture cooldown', async () => {
+    let fail = true;
+    const capture = vi.fn(async (_windowMs?: number) => {
+      if (fail) throw new Error('could not capture a Substrate search token from the browser (timed out). x');
+      return jwt();
+    });
+    const c = client(okSearch(), capture);
+    await expect(c.searchMessages({ query: 'x', from: 0, size: 1 })).rejects.toThrow(/could not capture/);
+    fail = false;
+    await c.ensureToken({ windowMs: 120_000 });
+    expect(capture).toHaveBeenLastCalledWith(120_000);
+    expect(c.tokenStatus()).toMatchObject({ held: true, from: 'memory' });
+  });
+
+  it('fails a capture as a TokenCaptureError with its step, and reports it in the status', async () => {
+    const c = client(okSearch(), async () => {
+      throw new Error('could not capture a Substrate search token from the browser (host: no extension connected). x');
+    });
+    const err = await c.ensureToken().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TokenCaptureError);
+    expect(err).toMatchObject({ token: 'substrate', code: 'bridge_unreachable' });
+    expect(c.tokenStatus().last_capture).toMatchObject({ ok: false, code: 'token_bridge_unreachable' });
   });
 });

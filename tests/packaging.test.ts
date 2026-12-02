@@ -142,6 +142,7 @@ const ENV = [
   'TEAMS_MCPS_REGION',
   'TEAMS_ONEDRIVE_HOST',
   'TEAMS_OPEN_SIGNIN_TAB',
+  'TEAMS_OPEN_TEAMS_TAB',
   'TEAMS_OUTPUT_DIR',
   'TEAMS_RECAP_TOKEN_FILE',
   'TEAMS_SHAREPOINT_TOKEN_FILE',
@@ -214,6 +215,7 @@ describe('manifest tool roster', () => {
       'teams_rename_chat',
       'teams_search_messages',
       'teams_send_message',
+      'teams_token_status',
       'teams_upload_slots',
     ]);
   });

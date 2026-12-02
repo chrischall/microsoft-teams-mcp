@@ -57,6 +57,7 @@ import { randomUUID } from 'node:crypto';
 import { captureBearerHeader, type CaptureTransport } from '@chrischall/mcp-utils/fetchproxy';
 import { McpToolError } from '@chrischall/mcp-utils';
 import { captureWindowMs } from './capture-window.js';
+import { whileWaitingGuidance } from './capture-feedback.js';
 import { bridgeScopedTransport, bridgeDownloadTransport, DOWNLOAD_VERB_TIMEOUT_MS, getWsPort } from './auth-fetchproxy.js';
 import { BRIDGE_TRUST_DOMAINS, isSharePointHost, rememberSharePointHost, sharePointCaptureDecl } from './bridge-scope.js';
 import { PACKAGE_NAME, VERSION } from './version.js';
@@ -221,6 +222,7 @@ export async function captureSharePointTokenViaFetchproxy(
   // is turned into a typed, actionable McpToolError here — it will NOT get
   // better on a retry, so the retry wrapper leaves McpToolErrors alone and only
   // re-runs a plain capture failure (an idle-tab timeout).
+  const windowMs = captureWindowMs(env);
   const attempt = async (): Promise<string> => {
     let refused = false;
     const scoped = bridgeScopedTransport(env, list);
@@ -234,15 +236,16 @@ export async function captureSharePointTokenViaFetchproxy(
         // about to read.
         domains: SHAREPOINT_TRUST_DOMAINS,
         // Read per capture, not at import: see `capture-window.ts`.
-        windowMs: captureWindowMs(env),
+        windowMs,
         port: getWsPort(),
         serverName: PACKAGE_NAME,
         version: VERSION,
         what: `a SharePoint token for ${label}`,
+        // The page load has to happen WHILE the capture waits: see `capture-feedback.ts`.
         guidance:
-          `Open the file once in your signed-in browser (or reload your Teams tab) and retry while it ` +
-          `loads — that is what makes the page call ${label} with the SharePoint token we capture. ` +
-          `On a local install the file is normally downloaded straight through the browser with no token at all.`,
+          whileWaitingGuidance('sharepoint', windowMs) +
+          ` That is what makes the page call ${label} with the SharePoint token we capture. On a local ` +
+          `install the file is normally downloaded straight through the browser with no token at all.`,
         createTransport: (opts) => noteScopeRefusal(scoped(opts), () => (refused = true)),
       });
     } catch (err) {
@@ -315,8 +318,8 @@ function verifySharePointAudience(token: string, label: string): void {
     throw new McpToolError(`Captured a token for ${label} whose audience is not SharePoint's.`, {
       kind: 'credential_rejected',
       hint:
-        `The browser's last request to ${label} carried a token for a different service. Open the file in ` +
-        `SharePoint (or reload Teams) so the page makes a SharePoint request, then retry.`,
+        `The browser's last request to ${label} carried a token for a different service. ` +
+        whileWaitingGuidance('sharepoint', captureWindowMs()),
     });
   }
 }

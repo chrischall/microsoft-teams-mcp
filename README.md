@@ -26,6 +26,42 @@ them can be read by id or name, and listing covers every chat, not just the
 ones the sidebar shows. To capture a token, an idle tab is not enough: click
 into any chat so Teams calls its chat service.
 
+### Token capture timing (read this if a call says it could not get a token)
+
+A capture reads the header off the **next** matching request the Teams page
+makes **while the capture is waiting** — the bridge has no "recently seen"
+request to fall back on. So clicking into a chat *before* a call starts never
+counts: the click has to land within the capture window (`TEAMS_CAPTURE_TIMEOUT`,
+default 30 s) **after** the call starts. Every capture error says exactly that,
+with the real window length, and names the step that failed with a stable code:
+
+| Code | Step that failed | Next step |
+| --- | --- | --- |
+| `token_bridge_not_approved` | The ContextMint Bridge has not approved this server (or this capture) yet | Approve `microsoft-teams-mcp` in the extension popup, then retry |
+| `token_bridge_unreachable` | No browser with the bridge extension is connected | Open that browser and check the extension is connected, then retry |
+| `token_no_tab` | The bridge found no signed-in Teams tab | Open and sign in to `teams.cloud.microsoft`, then retry and click into a chat while it waits |
+| `token_no_request_seen` | The window closed with no matching request (the bridge cannot tell an idle tab from a missing one); the error says how long it waited and when the previous token expired | Retry, and within the window click into any chat (search token: run a search in the Teams search box) |
+| `token_token_rejected` | A freshly captured token was still refused | Reload the Teams tab (sign in again if asked), then retry and click while it waits |
+| `token_capture_failed` | Anything else (e.g. a header too short to be a token) | As the message says |
+
+Three things make the window easier to hit:
+
+- **Progress while waiting.** When the client asked for progress (claude.ai
+  sends a `progressToken`), a capture reports "Waiting for the Teams tab: click
+  into any chat now (25s left)" every 5 s, so a client that shows progress gives
+  you the chance to act in time.
+- **A Teams tab opened for you (local installs).** On a local install, as a
+  chat-service capture starts the server opens `https://teams.cloud.microsoft/`
+  in Chrome (the default browser on Linux/Windows); a loading Teams page lists
+  its chats through the chat service at once, inside the window, with no click
+  needed. At most one tab per 10 minutes; `TEAMS_OPEN_TEAMS_TAB=false` turns it
+  off. Never on a hosted install (the browser is not on the server's machine),
+  and not for the search token (only a search you run makes that request).
+- **`teams_token_status`.** Reports which tokens are held and until when without
+  touching the browser — check it before a write. With `wait: true` it primes a
+  token that is not held, waiting up to 120 s: start it, then click into a chat
+  (or, with `token: "substrate"`, run a search in the Teams search box).
+
 **The Activity feed comes from the same API.** It is a chat-service
 conversation of its own (`48:notifications`), so `teams_list_activity` reads
 it like any chat — no Activity view (or any view) needs to be open, and
@@ -120,10 +156,15 @@ read only from the request header, never from page storage.
 
 - **No separate pairing.** Search is part of the one bridge scope every capture
   declares (see [Pairing](#pairing)), so the pairing that reads chats covers it.
-- **Run a search in Teams once.** The token is read off the Teams tab's own
-  search request, so the first search may need you to type anything into the
-  Teams search box and press Enter while the capture waits
-  (`TEAMS_CAPTURE_TIMEOUT`, default 30s).
+- **Run a search in Teams once — while the call waits.** The token is read off
+  the Teams tab's own search request, so the first search may need you to type
+  anything into the Teams search box and press Enter **after** the call starts
+  and within the capture window (`TEAMS_CAPTURE_TIMEOUT`, default 30s); a search
+  run before the call does not count. `teams_token_status` with `wait: true`
+  and `token: "substrate"` primes it with a 120 s window instead. The token
+  (about 1.4 hours) is cached with its expiry in
+  `~/.microsoft-teams-mcp/substrate-token.json` and reused — across restarts —
+  until it is within 5 minutes of expiring.
 - **It falls back to scanning.** In the default `mode: "auto"`, when no Substrate
   token can be captured or the search fails, the tool scans recent conversations
   instead (`source: "scan"`, with a `fallback_reason`), and does not wait on
@@ -255,6 +296,7 @@ Everything is optional — by default the token is captured from your browser.
 | `TEAMS_CHATSVC_BASE` | Full override for the API base (default `https://teams.cloud.microsoft/api/chatsvc/<region>/v1`). |
 | `TEAMS_CAPTURE_TIMEOUT` | Seconds to wait for the Teams tab to issue a chat-service request. Defaults to `30`. The bridge deadline is derived from it (window + 15s). |
 | `TEAMS_TOKEN_CACHE` | `false` to keep the captured token in memory only. Defaults to on. |
+| `TEAMS_OPEN_TEAMS_TAB` | `false` to never open the Teams web app in a browser tab when a chat-service token capture starts. Defaults to on for a local install: a capture only sees a request the Teams page makes while it waits, and a freshly loading Teams tab makes one at once, so `https://teams.cloud.microsoft/` opens in Chrome (the default browser on Linux/Windows) at most once per 10 minutes. Never on a hosted install. |
 | `TEAMS_OPEN_SIGNIN_TAB` | `false` to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for (it gets SharePoint's sign-in page), the file's link opens in Chrome once per host so the browser signs in there, and the download is retried for up to 30s. The tab is left open. Local installs only. |
 | `TEAMS_UPLOAD_DIRS` | Folders (separated by `:`; `;` on Windows) that `attachments` may read local files from. Defaults to your home folder. Hidden files and folders, directories and symlinks are refused either way. Local installs only. |
 | `TEAMS_ONEDRIVE_HOST` | Your OneDrive host (e.g. `contoso-my.sharepoint.com`), where files attached in a chat are uploaded. Defaults to the OneDrive host of a SharePoint host the server already knows (one a shared file was fetched from); set it if a send says it cannot tell which OneDrive to use. |
@@ -711,6 +753,16 @@ Everything is optional — by default the token is captured from your browser.
   large — is listed with `skipped` and the reason instead, and never fails the
   export (`counts.attachments` / `counts.attachments_skipped`). Never marks
   anything read.
+- `teams_token_status` — whether the chat-service and Substrate (search /
+  directory) tokens are held, where (`memory`, `disk cache`,
+  `TEAMS_ACCESS_TOKEN`), `expires_at` and `minutes_remaining`, and the last
+  capture (with its `token_*` code when it failed) — without touching the
+  browser, so it is the check to run before a write. `wait: true` primes one
+  token (`token`, default `chat_service`) when it is not held, waiting up to
+  `wait_seconds` (default and maximum 120) and reporting progress: start it,
+  then click into a chat (or run a search, for `substrate`). A failed prime is
+  reported in the result (`error`, `next_step`), not as a tool error. Never
+  returns a token.
 - `teams_healthcheck` — resolves the token the way every tool does
   (capturing one on a cold start) and probes the chat service with one
   conversations listing. Reports where the token came from and when it
@@ -859,17 +911,30 @@ Everything is optional — by default the token is captured from your browser.
     several exact matches, several suggestions, a partial word, nothing —
     refuses, listing the candidates with their email and MRI.
 
+  People are resolved in this order, and nothing is guessed: **(a)** an MRI or
+  bare Entra object id, as given; **(b)** a name among the people in your
+  chats; **(c)** `ids` — an optional map from a `people` entry (a name or an
+  email) to an MRI or Entra object id you looked up elsewhere, e.g. in the
+  Outlook MCP's people list (one that names someone other than the chat match
+  is refused); **(d)** only then the directory.
+
   The directory is Substrate's people suggestions
   (`POST https://substrate.office.com/search/api/v1/suggestions`), reached
   with the [Substrate token](#substrate-search) search already captures — no
-  new token or bridge scope, but the first lookup may need you to run any
-  search in the Teams search box so the token can be captured. Only people in
-  your organisation are found there (not distribution lists or personal
-  contacts). If the directory cannot be searched (no token yet, a capture
-  timeout, `TEAMS_DISABLE_FETCHPROXY`), the error says so and what to do;
-  passing the MRI always works. An ambiguous or unknown person refuses the
-  whole call. The preview lists everyone with their `source` (`id`, `chat`
-  or `directory`) and, for a directory hit, their `email`, so you can see
+  new token or bridge scope, but if that token is not held the lookup needs
+  you to run a search in the Teams search box **while the call waits** (see
+  [Token capture timing](#token-capture-timing-read-this-if-a-call-says-it-could-not-get-a-token)).
+  Passing an Entra object id, or `ids`, needs no directory at all. Only people
+  in your organisation are found there (not distribution lists or personal
+  contacts). The directory is asked once per distinct name, and not again in
+  the same call after its token could not be captured. When anyone does not
+  resolve, the whole call is refused with one error that names each failure
+  with a stable code (`person_ambiguous`, `person_not_found`,
+  `person_conflict`, `caller_id_invalid`, `directory_unavailable` — which
+  also carries the capture's `token_*` code and how long it waited —
+  `person_not_checked`; `people_unresolved` when several failed) and lists
+  who **did** resolve. The preview lists everyone with their `source` (`id`,
+  `chat`, `caller` or `directory`) and, for a directory hit, their `email`, so you can see
   exactly who will be added. People already in the chat are reported as
   `already_member` and not written (if everyone is, nothing is asked). Teams
   posts a notice in the chat for each person added. The chat is read back,

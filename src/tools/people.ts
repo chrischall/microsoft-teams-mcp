@@ -26,6 +26,7 @@
  * token search already captures.
  */
 import { McpToolError } from '@chrischall/mcp-utils';
+import { captureFailure } from '../capture-feedback.js';
 import type { ChatServiceClient } from '../chatsvc.js';
 import type { DirectoryPerson, SubstrateSearch } from '../substrate.js';
 import { isUserMessage, oneOnOnePeerMri, senderMri, summariseAll } from '../model.js';
@@ -49,8 +50,20 @@ export interface KnownPerson {
   name: string;
 }
 
-/** Where a person was found: taken as the MRI / object id given, from the user's chats, or from the directory. */
-export type PersonSource = 'id' | 'chat' | 'directory';
+/**
+ * Where a person was found: taken as the MRI / object id given (`id`), from
+ * the user's chats (`chat`), from the ids the caller supplied (`caller`, the
+ * resolver hook — e.g. looked up in the Outlook MCP's people list), or from
+ * the directory (`directory`).
+ */
+export type PersonSource = 'id' | 'chat' | 'caller' | 'directory';
+
+/**
+ * The resolver hook: ids the caller already looked up elsewhere, keyed by the
+ * people entry they are for (matched trimmed, ignoring case) → an MRI or a bare
+ * Entra object id.
+ */
+export type CallerIds = Readonly<Record<string, string>>;
 
 export interface ResolvedPerson {
   /** What the caller passed. */
@@ -150,6 +163,34 @@ function candidateList(people: readonly { name: string; mri: string; email?: str
     .join('; ');
 }
 
+/**
+ * Why one person did not resolve, as a stable code:
+ * - `person_ambiguous` — several people match;
+ * - `person_not_found` — no one matches (in chats, the caller's ids, or the directory);
+ * - `person_conflict` — the caller's id names someone other than the chat match;
+ * - `caller_id_invalid` — the caller's id is not an MRI or an Entra object id;
+ * - `directory_unavailable` — the directory could not be searched (its token could not be captured, …);
+ * - `person_not_checked` — not looked up, because another person already failed.
+ */
+export type PersonErrorCode =
+  | 'person_ambiguous'
+  | 'person_not_found'
+  | 'person_conflict'
+  | 'caller_id_invalid'
+  | 'directory_unavailable'
+  | 'person_not_checked';
+
+/** A refusal for one person, with its code. */
+class PersonError extends McpToolError {
+  constructor(
+    readonly code: PersonErrorCode,
+    message: string,
+    opts: ConstructorParameters<typeof McpToolError>[1] = {},
+  ) {
+    super(message, opts);
+  }
+}
+
 /** The local match for a name: one person, none (`undefined`), or a refusal when several match. */
 function matchKnown(person: string, known: readonly KnownPerson[]): KnownPerson | undefined {
   const q = normaliseName(person);
@@ -161,28 +202,32 @@ function matchKnown(person: string, known: readonly KnownPerson[]): KnownPerson 
       : known.filter((k) => normaliseName(k.name).includes(q) || k.name.toLowerCase().includes(raw));
   if (found.length === 1) return found[0];
   if (found.length > 1) {
-    throw new McpToolError(
+    throw new PersonError(
+      'person_ambiguous',
       `"${person}" matches ${found.length} people: ${candidateList(found)}. ${THIRD_PARTY_NAMES_NOTE}`,
-      { hint: 'Pass the MRI (8:orgid:…) of the one you mean.' },
+      { hint: 'Pass the MRI (8:orgid:…) of the one you mean, or map this entry to it in ids.' },
     );
   }
   return undefined;
 }
 
-const PASS_ID = "Pass the person's email address or MRI (8:orgid:…) instead.";
+const PASS_ID =
+  "Pass the person's Entra object id or MRI (8:orgid:…) instead — e.g. from the Outlook MCP's people list — " +
+  'in people, or map this entry to it in ids.';
 
-/** A directory failure as the refusal for `person`, keeping the failure's message, kind and remedy. */
-function directoryFailed(person: string, err: unknown, email: boolean): McpToolError {
-  const message = err instanceof Error ? err.message : String(err);
-  const own = err instanceof McpToolError ? err.hint : undefined;
-  const remedy =
-    own ??
-    'Run any search in the Teams search box of a signed-in Teams tab while retrying (that is what lets this ' +
-      'server capture the token it searches the directory with).';
+/**
+ * A directory failure as the refusal for `person`. A capture failure (anything
+ * not already an `McpToolError`) names its step, how long it waited and its
+ * `token_<step>` code (`capture-feedback.ts`); its hint says to search WHILE the
+ * retry waits. An `McpToolError` (a disabled bridge, an HTTP error) keeps its
+ * own message, kind and remedy.
+ */
+function directoryFailed(person: string, err: unknown, email: boolean): PersonError {
+  const own = err instanceof McpToolError ? err : captureFailure(err, 'search the directory', 'substrate');
   const lead = email ? `Could not look up "${person}" because` : `No one in your chats is called "${person}", and`;
-  return new McpToolError(`${lead} the directory could not be searched: ${message}`, {
-    hint: `${remedy} Or pass the person's MRI (8:orgid:…) instead.`,
-    ...(err instanceof McpToolError && err.kind !== undefined ? { kind: err.kind } : {}),
+  return new PersonError('directory_unavailable', `${lead} the directory could not be searched: ${own.message}`, {
+    hint: `${own.hint ?? ''} ${PASS_ID}`.trim(),
+    ...(own.kind !== undefined ? { kind: own.kind } : {}),
     cause: err,
   });
 }
@@ -198,12 +243,13 @@ function pickByEmail(person: string, found: readonly DirectoryPerson[]): Resolve
   const hits = found.filter((p) => p.email?.toLowerCase() === want || p.upn?.toLowerCase() === want);
   if (hits.length === 1) return fromDirectory(person, hits[0]);
   if (hits.length > 1) {
-    throw new McpToolError(
+    throw new PersonError(
+      'person_ambiguous',
       `"${person}" is the address of ${hits.length} people in the directory: ${candidateList(hits)}. ${THIRD_PARTY_NAMES_NOTE}`,
       { hint: 'Pass the MRI (8:orgid:…) of the one you mean.' },
     );
   }
-  throw new McpToolError(`No one in your organisation's directory has the address "${person}".`, {
+  throw new PersonError('person_not_found', `No one in your organisation's directory has the address "${person}".`, {
     hint:
       "Check the address, or pass the person's name or MRI (8:orgid:…) instead. Only people in your " +
       'organisation (not distribution lists or personal contacts) are found there.',
@@ -220,56 +266,152 @@ function pickByName(person: string, found: readonly DirectoryPerson[]): Resolved
   const exact = found.filter((p) => normaliseName(p.name) === q);
   if (exact.length === 1) return fromDirectory(person, exact[0]);
   if (exact.length > 1) {
-    throw new McpToolError(
+    throw new PersonError(
+      'person_ambiguous',
       `"${person}" matches ${exact.length} people in the directory: ${candidateList(exact)}. ${THIRD_PARTY_NAMES_NOTE}`,
       { hint: 'Pass the email address or MRI (8:orgid:…) of the one you mean.' },
     );
   }
   if (found.length === 1 && ` ${normaliseName(found[0].name)} `.includes(` ${q} `)) return fromDirectory(person, found[0]);
   if (found.length > 0) {
-    throw new McpToolError(
+    throw new PersonError(
+      'person_ambiguous',
       `No one in your chats is called "${person}", and no one in the directory is called exactly that; it ` +
         `suggested: ${candidateList(found)}. ${THIRD_PARTY_NAMES_NOTE}`,
       { hint: 'If one of them is who you mean, pass their email address or MRI (8:orgid:…).' },
     );
   }
-  throw new McpToolError(`No one in your chats or your organisation's directory is called "${person}".`, {
+  throw new PersonError('person_not_found', `No one in your chats or your organisation's directory is called "${person}".`, {
     hint:
       `${PASS_ID} A name is matched among the other person of each of your 1:1 chats and (for an existing chat) ` +
-      "its recent senders, then searched in your organisation's directory.",
+      "its recent senders, then the ids you pass, then searched in your organisation's directory.",
+  });
+}
+
+/** The caller's id for `person`, as an MRI; `undefined` when there is none. Refuses one that is not an id. */
+function callerId(person: string, ids: CallerIds): string | undefined {
+  const want = person.trim().toLowerCase();
+  const entry = Object.entries(ids).find(([k]) => k.trim().toLowerCase() === want);
+  if (entry === undefined) return undefined;
+  const mri = personMri(entry[1]);
+  if (mri === undefined) {
+    throw new PersonError(
+      'caller_id_invalid',
+      `The id given for "${person}" in ids (${JSON.stringify(entry[1])}) is not an MRI (8:orgid:…) or an Entra object id.`,
+      { hint: 'Map each entry to an MRI or a bare Entra object id (a GUID).' },
+    );
+  }
+  return mri;
+}
+
+/** How a resolved person reads in a partial-failure error. */
+function resolvedLine(r: ResolvedPerson): string {
+  return `${JSON.stringify(r.name ?? r.person)} (${r.mri}, from ${r.source === 'id' ? 'the id given' : r.source === 'caller' ? 'your ids' : r.source === 'chat' ? 'your chats' : 'the directory'})`;
+}
+
+/** Every failure, and who did resolve, as the one refusal the call throws. */
+function unresolved(failures: readonly { person: string; error: PersonError }[], resolved: readonly ResolvedPerson[], total: number): McpToolError {
+  const named = resolved.some((r) => r.name !== undefined);
+  const ok =
+    resolved.length > 0
+      ? ` Resolved: ${resolved.map(resolvedLine).join('; ')}.${named && !failures.some((f) => f.error.message.includes(THIRD_PARTY_NAMES_NOTE)) ? ` ${THIRD_PARTY_NAMES_NOTE}` : ''}`
+      : '';
+  // The remedy comes from a real failure, never from someone merely not checked.
+  const first = (failures.find((f) => f.error.code !== 'person_not_checked') ?? failures[0]).error;
+  if (failures.length === 1) {
+    return new McpToolError(`${first.message}${ok} (error code: ${first.code})`, {
+      ...(first.hint !== undefined ? { hint: first.hint } : {}),
+      ...(first.kind !== undefined ? { kind: first.kind } : {}),
+      cause: first,
+    });
+  }
+  const each = failures.map((f) => `"${f.person}" [${f.error.code}]: ${f.error.message}`).join(' ');
+  return new McpToolError(`Could not resolve ${failures.length} of ${total} people. ${each}${ok} (error code: people_unresolved)`, {
+    ...(first.hint !== undefined ? { hint: first.hint } : {}),
+    ...(first.kind !== undefined ? { kind: first.kind } : {}),
+    cause: first,
   });
 }
 
 /**
  * Each requested person's MRI (and name, source and — from the directory —
- * email), by the rules in the module comment. Every person resolves or the
- * call throws, naming the candidates or the failure. Local matching runs for
- * every input first, so a local ambiguity refuses before the directory is
- * asked; then the directory is asked once per distinct input that needs it
- * (`force`, so a retry after running a Teams search really re-captures).
+ * email). In order, for each input:
+ *   (a) an MRI or a bare Entra object id — taken as given;
+ *   (b) a name — matched among the people in the user's chats;
+ *   (c) the caller's `ids` (the resolver hook) for that entry — also for an
+ *       email; one that names someone other than the chat match is refused;
+ *   (d) the directory (Substrate), last — the one step that needs a token
+ *       captured from the browser.
+ * Nothing is guessed. Every person resolves or the call throws ONE error that
+ * names each failure (with its code) and lists who did resolve. The directory
+ * is asked once per distinct input (`force`, so a retry really re-captures),
+ * not at all when someone already failed locally, and not again after its
+ * token could not be captured — one wait, not one per person.
  */
 export async function resolvePeople(
   inputs: readonly string[],
   known: readonly KnownPerson[],
   directory: PeopleDirectory,
+  ids: CallerIds = {},
 ): Promise<ResolvedPerson[]> {
   type Pending = { person: string; email: boolean };
-  const local: (ResolvedPerson | Pending)[] = inputs.map((person) => {
-    const direct = personMri(person);
-    if (direct !== undefined) {
-      const name = knownName(direct, known);
-      return { person, mri: direct, ...(name !== undefined ? { name } : {}), source: 'id' as const };
+  type Failed = { person: string; error: PersonError };
+  const slots: (ResolvedPerson | Pending | Failed)[] = inputs.map((person) => {
+    try {
+      const direct = personMri(person);
+      if (direct !== undefined) {
+        const name = knownName(direct, known);
+        return { person, mri: direct, ...(name !== undefined ? { name } : {}), source: 'id' as const };
+      }
+      const given = callerId(person, ids);
+      const asCaller = (mri: string): ResolvedPerson => {
+        const name = knownName(mri, known);
+        return { person, mri, ...(name !== undefined ? { name } : {}), source: 'caller' };
+      };
+      if (isEmail(person)) return given !== undefined ? asCaller(given) : { person, email: true };
+      let k: KnownPerson | undefined;
+      try {
+        k = matchKnown(person, known);
+      } catch (err) {
+        // Several in the chats: the caller's id is what tells them apart.
+        if (given !== undefined) return asCaller(given);
+        throw err;
+      }
+      if (k !== undefined) {
+        if (given !== undefined && given.toLowerCase() !== k.mri.toLowerCase()) {
+          throw new PersonError(
+            'person_conflict',
+            `"${person}" is ${JSON.stringify(k.name)} (${k.mri}) in your chats, but ids maps it to ${given}. ${THIRD_PARTY_NAMES_NOTE}`,
+            { hint: 'Pass the MRI of the one you mean in people, or fix the entry in ids.' },
+          );
+        }
+        return { person, mri: k.mri, name: k.name, source: 'chat' as const };
+      }
+      return given !== undefined ? asCaller(given) : { person, email: false };
+    } catch (err) {
+      if (err instanceof PersonError) return { person, error: err };
+      throw err;
     }
-    if (isEmail(person)) return { person, email: true };
-    const k = matchKnown(person, known);
-    return k !== undefined ? { person, mri: k.mri, name: k.name, source: 'chat' as const } : { person, email: false };
   });
 
+  const isFailed = (r: ResolvedPerson | Pending | Failed): r is Failed => 'error' in r;
+  const isResolved = (r: ResolvedPerson | Pending | Failed): r is ResolvedPerson => 'mri' in r;
+  let directoryDown: PersonError | undefined;
   const asked = new Map<string, DirectoryPerson[]>();
-  const out: ResolvedPerson[] = [];
-  for (const r of local) {
-    if ('mri' in r) {
-      out.push(r);
+  const anyLocalFailure = slots.some(isFailed);
+
+  for (let i = 0; i < slots.length; i++) {
+    const r = slots[i];
+    if (isFailed(r) || isResolved(r)) continue;
+    if (anyLocalFailure) {
+      slots[i] = {
+        person: r.person,
+        error: new PersonError('person_not_checked', `"${r.person}" was not looked up in the directory, because someone else already failed.`),
+      };
+      continue;
+    }
+    if (directoryDown !== undefined) {
+      slots[i] = { person: r.person, error: directoryFailed(r.person, directoryDown.cause, r.email) };
       continue;
     }
     const text = r.person.trim();
@@ -279,11 +421,22 @@ export async function resolvePeople(
       try {
         found = await directory.suggestPeople(text, { force: true });
       } catch (err) {
-        throw directoryFailed(r.person, err, r.email);
+        directoryDown = directoryFailed(r.person, err, r.email);
+        slots[i] = { person: r.person, error: directoryDown };
+        continue;
       }
       asked.set(key, found);
     }
-    out.push(r.email ? pickByEmail(r.person, found) : pickByName(r.person, found));
+    try {
+      slots[i] = r.email ? pickByEmail(r.person, found) : pickByName(r.person, found);
+    } catch (err) {
+      if (!(err instanceof PersonError)) throw err;
+      slots[i] = { person: r.person, error: err };
+    }
   }
-  return out;
+
+  const failures = slots.filter(isFailed);
+  const resolved = slots.filter(isResolved);
+  if (failures.length > 0) throw unresolved(failures, resolved, inputs.length);
+  return resolved;
 }

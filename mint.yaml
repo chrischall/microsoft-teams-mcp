@@ -67,6 +67,12 @@ env:
     help: >-
       Set to 'false' to never open a shared file's link in a browser tab when
       the browser has no session on its SharePoint host. Defaults to true.
+  - name: TEAMS_OPEN_TEAMS_TAB
+    required: false
+    help: >-
+      Set to 'false' to never open the Teams web app in a browser tab when a
+      token capture starts. Defaults to true on a local install; never used on
+      a hosted one (the browser is not on the server's machine).
   - name: TEAMS_UPLOAD_DIRS
     required: false
     help: >-

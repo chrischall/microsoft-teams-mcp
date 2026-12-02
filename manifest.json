@@ -43,6 +43,7 @@
         "TEAMS_CAPTURE_TIMEOUT": "${user_config.capture_timeout}",
         "TEAMS_TOKEN_CACHE": "${user_config.token_cache}",
         "TEAMS_OPEN_SIGNIN_TAB": "${user_config.open_signin_tab}",
+        "TEAMS_OPEN_TEAMS_TAB": "${user_config.open_teams_tab}",
         "TEAMS_UPLOAD_DIRS": "${user_config.upload_dirs}",
         "TEAMS_ONEDRIVE_HOST": "${user_config.onedrive_host}",
         "TEAMS_TOKEN_FILE": "${user_config.token_file}",
@@ -119,6 +120,12 @@
       "type": "string",
       "title": "Open sign-in tab (optional)",
       "description": "Optional. Set to false to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for, the file's link opens in Chrome once so the browser signs in there, then the download is retried. The tab is left open.",
+      "required": false
+    },
+    "open_teams_tab": {
+      "type": "string",
+      "title": "Open a Teams tab for token capture (optional)",
+      "description": "Optional. Set to false to never open the Teams web app in a browser tab when a token capture starts. Defaults to on for a local install (never on a hosted one): a capture only sees a request the Teams page makes while it waits, and a freshly loading Teams tab makes one at once, so the server opens https://teams.cloud.microsoft/ in Chrome (at most once per 10 minutes) as a chat-service token capture begins.",
       "required": false
     },
     "upload_dirs": {
@@ -289,6 +296,10 @@
     {
       "name": "teams_get_profile",
       "description": "Look up a colleague's profile card — job title, department, office, city, company, manager, email, chat address and MRI — by email, UPN, MRI or name (up to 50); last seen and local time on request"
+    },
+    {
+      "name": "teams_token_status",
+      "description": "Report which Teams tokens are held and until when, without touching the browser; wait: true primes one (up to 120 s)"
     },
     {
       "name": "teams_healthcheck",
