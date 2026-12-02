@@ -280,12 +280,19 @@ describe('normaliseMessage', () => {
       id: '1760000300000',
       time: '2026-10-09T12:05:00.000Z',
       sender: 'Another Person',
+      senderMri: '8:orgid:00000000-0000-0000-0000-0000000000c3',
       fromMe: false,
       text: '> Example Person\n> Original question\nHere is the answer',
       content_html: expect.stringContaining('<blockquote>'),
       edited: true,
       attachments: { files: [], images: [] },
     });
+  });
+
+  it("carries the sender's MRI from the end of the `from` URL, and none when there is no from", () => {
+    const from = 'https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:00000000-0000-0000-0000-0000000000d4';
+    expect(normaliseMessage({ id: '1', from, content: 'x' }, ME).senderMri).toBe('8:orgid:00000000-0000-0000-0000-0000000000d4');
+    expect(normaliseMessage({ id: '1', content: 'x' }, ME)).not.toHaveProperty('senderMri');
   });
 
   it('carries no content_html, mentions or links for a plain message', () => {
@@ -363,6 +370,7 @@ describe('normaliseMessage', () => {
       id: '1760000050000',
       time: '2026-10-09T12:00:50.000Z',
       sender: 'Test User',
+      senderMri: ME,
       fromMe: true,
       text: 'A note from me',
       edited: false,

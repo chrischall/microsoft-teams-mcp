@@ -340,8 +340,41 @@ describe('parseSuggestionsResponse', () => {
         upn: 'gsolomon@example.test',
         jobTitle: 'Engineer',
         department: 'Engineering',
+        officeLocation: 'Remote',
+        chatAddress: 'gary.solomon@example.test',
       },
     ]);
+  });
+
+  it('maps the profile-card fields a suggestion carries: company, office, city, chat address and manager', () => {
+    const [p] = parseSuggestionsResponse(
+      suggestionsOf([
+        suggestion({
+          CompanyName: 'Contoso Test',
+          OfficeLocation: 'Building 7',
+          City: 'Springfield',
+          ImAddress: 'SIP:g.solomon@example.test',
+          Manager: { DisplayName: 'Lead, Pat', EmailAddresses: ['pat.lead@example.test'] },
+        }),
+      ]),
+    );
+    expect(p).toMatchObject({
+      company: 'Contoso Test',
+      officeLocation: 'Building 7',
+      city: 'Springfield',
+      chatAddress: 'g.solomon@example.test',
+      manager: { displayName: 'Lead, Pat', email: 'pat.lead@example.test' },
+    });
+  });
+
+  it('reads a city from a postal address, and a manager given only as a name', () => {
+    const [p] = parseSuggestionsResponse(
+      suggestionsOf([
+        suggestion({ City: undefined, PostalAddresses: [{ Street: '1 Test Way', City: 'Shelbyville' }], Manager: 'Lead, Pat' }),
+      ]),
+    );
+    expect(p.city).toBe('Shelbyville');
+    expect(p.manager).toEqual({ displayName: 'Lead, Pat' });
   });
 
   it('prefers an 8:orgid: MRI field over the object id', () => {
@@ -355,7 +388,14 @@ describe('parseSuggestionsResponse', () => {
   });
 
   it('keeps an entry with no subtype, and leaves out absent optional fields', () => {
-    const raw = suggestion({ PeopleSubtype: undefined, JobTitle: undefined, Department: '', EmailAddresses: [] });
+    const raw = suggestion({
+      PeopleSubtype: undefined,
+      JobTitle: undefined,
+      Department: '',
+      EmailAddresses: [],
+      OfficeLocation: undefined,
+      ImAddress: undefined,
+    });
     expect(parseSuggestionsResponse(suggestionsOf([raw]))).toEqual([
       { mri: `8:orgid:${OID_G.toLowerCase()}`, name: 'Solomon, Gary', upn: 'gsolomon@example.test' },
     ]);

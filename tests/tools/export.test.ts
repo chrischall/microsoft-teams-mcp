@@ -735,3 +735,61 @@ describe('teams_export_messages attachments', () => {
     expect(Buffer.from(bodies[0]).includes(Buffer.from(`attachments/${short(ATT)}/${T0}-Plan.docx`))).toBe(true);
   });
 });
+
+describe('teams_export_messages sender identity', () => {
+  /** A directory that knows Lee, Pat (invented) by their exact MRI. */
+  function directory(fail?: unknown) {
+    const suggestPeople = vi.fn(async (text: string) => {
+      if (fail !== undefined) throw fail;
+      return text === 'Lee, Pat' ? [{ mri: '8:orgid:leepat', name: 'Lee, Pat', email: 'pat.lee@contoso.test' }] : [];
+    });
+    return {
+      suggestPeople,
+      substrate: { isConfigured: () => true, searchMessages: vi.fn(), suggestPeople },
+    };
+  }
+
+  async function exportWith(args: Record<string, unknown>, substrate: ReturnType<typeof directory>['substrate']) {
+    const harness = await createTestHarness((server) =>
+      registerExportTools(server, { chatsvc: chatsvcWith(), sharepoint: fakeSharepoint(), substrate }, noSleep),
+    );
+    try {
+      const result = await harness.callTool('teams_export_messages', args);
+      return { result, data: result.isError ? undefined : payload(parseToolResult(result) as Record<string, any>) };
+    } finally {
+      await harness.close();
+    }
+  }
+
+  it('writes each JSONL record with its sender MRI, and no email unless asked', async () => {
+    const { substrate, suggestPeople } = directory();
+    const { data } = await exportWith({ conversations: ALPHA }, substrate);
+    const [, ...records] = lines(data!.files[0].path);
+    expect(records[0]).toMatchObject({ sender: 'Lee, Pat', senderMri: '8:orgid:leepat' });
+    expect(records.some((r) => 'senderEmail' in r)).toBe(false);
+    expect(suggestPeople).not.toHaveBeenCalled();
+  });
+
+  it('with sender_email, writes each record with the sender email, asking once per sender', async () => {
+    const { substrate, suggestPeople } = directory();
+    const { data } = await exportWith({ conversations: ALPHA, sender_email: true }, substrate);
+    const [, ...records] = lines(data!.files[0].path);
+    expect(records.map((r) => r.senderEmail)).toEqual(['pat.lee@contoso.test', undefined, 'pat.lee@contoso.test']);
+    expect(suggestPeople.mock.calls.filter(([t]) => t === 'Lee, Pat')).toHaveLength(1);
+  });
+
+  it('keeps sender_email in the cursor, so a cursor cannot be combined with it', async () => {
+    const { substrate } = directory();
+    const { data } = await exportWith({ conversations: [ALPHA, UNTITLED], sender_email: true, max_items: 1 }, substrate);
+    expect(data!.cursor).toBeDefined();
+    const again = await exportWith({ cursor: data!.cursor, sender_email: true }, substrate);
+    expect(again.result.isError).toBe(true);
+  });
+
+  it('reports a directory failure beside the export instead of failing it', async () => {
+    const { substrate } = directory(new McpToolError('Substrate search is disabled (no token source).'));
+    const { data } = await exportWith({ conversations: ALPHA, sender_email: true }, substrate);
+    expect(data!.counts).toMatchObject({ messages: 3 });
+    expect(data!.sender_email_error).toMatchObject({ error: expect.stringContaining('disabled') });
+  });
+});

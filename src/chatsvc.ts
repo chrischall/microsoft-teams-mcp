@@ -36,6 +36,7 @@ import { createTokenCache, reportCacheWriteFailure } from './token-cache.js';
 import { SELF_CHAT } from './model.js';
 import { isAmsObjectId, transcriptUrl } from './transcript.js';
 import { describeTransportFailure } from './network-error.js';
+import { parsePresenceResponse, presenceUrl, type PersonPresence } from './presence.js';
 
 /**
  * Load the bridge bootstrap lazily.
@@ -67,6 +68,9 @@ export function chatServiceBase(env: NodeJS.ProcessEnv = process.env): string {
 
 /** Per-request deadline, covering the body read. */
 const REQUEST_TIMEOUT_MS = 60_000;
+
+/** A presence answer is a few hundred bytes per person; anything near this is not one. */
+const PRESENCE_MAX_BYTES = 1024 * 1024;
 
 /** Paging caps — a runaway `backwardLink` chain must not hold a tool call open. */
 const MAX_CONVERSATION_PAGES = 10;
@@ -673,6 +677,59 @@ export class ChatServiceClient {
     this.#requireConfigured();
     const { status } = await this.#send(url, 'text', undefined, { method, body, hint: THREAD_OUTCOME_HINT });
     this.#checkWriteStatus(method, status, THREAD_OUTCOME_HINT);
+  }
+
+  /**
+   * The presence of `mris` (`presence.ts`): availability, last seen, time
+   * zone. Sent with the chat-service token to the presence service behind the
+   * same New Teams host, so the bearer goes nowhere it was not captured from.
+   *
+   * Deliberately NOT through `withAuth`: a 401 here says the presence service
+   * does not take this token, not that the token is stale, so it must never
+   * trigger a re-capture (which would hold the call for a capture window and
+   * churn a chat token that works). It is reported, and the caller carries on.
+   */
+  async getPresence(mris: readonly string[]): Promise<PersonPresence[]> {
+    this.#requireConfigured();
+    if (mris.length === 0) return [];
+    const url = presenceUrl(this.#env);
+    const token = await this.#tokenManager().getAccessToken();
+    let r: Awaited<ReturnType<typeof fetchBounded<'text'>>>;
+    try {
+      r = await fetchBounded(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            behavioroverride: 'redirectAs404',
+            accept: 'application/json',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(mris.map((mri) => ({ mri }))),
+          redirect: 'error',
+        },
+        { read: 'text', maxBytes: PRESENCE_MAX_BYTES, service: 'Teams presence', timeoutMs: REQUEST_TIMEOUT_MS, fetchImpl: this.#fetchImpl },
+      );
+    } catch (e) {
+      throw describeTransportFailure(e, url, 'Teams presence') ?? e;
+    }
+    const status = r.res.status;
+    if (status < 200 || status >= 300) {
+      const refused = status === 401 || status === 403;
+      throw new McpToolError(`Teams presence returned HTTP ${status}.`, {
+        status,
+        kind: refused ? 'credential_rejected' : 'http',
+        hint: refused
+          ? 'The presence service did not accept the chat-service token; last seen and local time are unavailable.'
+          : 'Presence is optional; retry later for last seen and local time.',
+      });
+    }
+    try {
+      return parsePresenceResponse(JSON.parse(r.body), Date.now());
+    } catch {
+      throw new McpToolError('Teams presence returned a response that is not JSON.', { status, kind: 'http' });
+    }
   }
 
   /**

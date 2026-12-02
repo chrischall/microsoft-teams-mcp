@@ -135,7 +135,18 @@ read only from the request header, never from page storage.
   organisation's directory (Substrate's people suggestions) when a name is not
   in your chats, or when you pass an email address. A lookup is an explicit
   request, so it always tries a fresh capture rather than honouring the
-  10-minute cooldown below.
+  10-minute cooldown below. `teams_get_profile` reads the profile card from the
+  same people suggestions (job title, department, office, company, chat
+  address; city and manager when the directory includes them) — Teams' own
+  card reads its extended fields from the Loki/Delve profile service, which
+  would need another token on another host and a re-pair, so this server does
+  not. `sender_email` on `teams_list_messages` / `teams_export_messages` uses
+  the same lookup.
+- **Presence is best-effort.** `teams_get_profile`'s `include_presence` asks
+  the presence service behind the Teams host
+  (`teams.cloud.microsoft/ups/<TEAMS_CHATSVC_REGION>/v1/presence/getpresence/`)
+  with the chat-service token — no new token or pairing. If that token is not
+  accepted there, the lookup still returns the cards with a `presence_error`.
 - **It does not re-capture in a loop.** If a freshly captured token is still
   refused (401), the same 10-minute cooldown applies, so `auto` goes straight
   to the scan instead of waiting on the bridge every call.
@@ -325,8 +336,13 @@ Everything is optional — by default the token is captured from your browser.
   `teams_list_conversations`) and
   `limit` (default 50, max 500).
 - `teams_list_messages` — read any chat or channel by id or name,
-  oldest first: sender, time (UTC, ISO 8601), text, subject, edited/deleted
-  flags and attachments. A formatted message also carries `content_html` —
+  oldest first: sender, `senderMri` (the sender's MRI, `8:orgid:…` — pass it
+  to `teams_get_profile`), time (UTC, ISO 8601), text, subject, edited/deleted
+  flags and attachments. `sender_email: true` (full format only) also adds
+  `senderEmail`, looked up in your organisation's directory once per sender
+  (by that exact MRI, never a namesake) and cached in memory for an hour; a
+  sender the directory does not list gets none, and if the directory cannot be
+  asked, `sender_email_error` says why while the messages still come back. A formatted message also carries `content_html` —
   its body as sanitised HTML (bold, italic, lists, links, code, quotes,
   headings, tables and @mention spans; every other tag and attribute
   dropped) — and any message with them carries `mentions`
@@ -608,6 +624,20 @@ Everything is optional — by default the token is captured from your browser.
   the whole series, e.g. files shared across it) and `other_occurrences`
   (other call days, newest first). Uses its own token (see
   [Meeting recaps](#meeting-recaps)). Read-only.
+- `teams_get_profile` — a colleague's profile card, as Teams shows it:
+  `displayName`, `mri`, `email`, `chatAddress`, `jobTitle`, `department`,
+  `officeLocation`, `city`, `company` and `manager` (each absent when the
+  directory does not say). `person` is an email address, a chat address (UPN),
+  an MRI or a name (`"Last, First"` or `"First Last"`), or an array of up to 50.
+  The result is `{ profiles: [...] }`, one per person in order, each with
+  `status` `found` (+ `profile`), `ambiguous` (+ `candidates`, up to 10 cards —
+  a name several people share is never guessed; pass one's email or MRI),
+  `not_found` or `error` (+ `hint`). `include_presence: true` also returns
+  `presence: [{ mri, availability, activity, lastSeen, timeZone, localTime }]`
+  for the people found — beside the cards, fetched only when asked, never
+  stored; if presence cannot be read, `presence_error` says why and the cards
+  still come back. Uses the directory token (see
+  [Substrate search](#substrate-search)). Read-only.
 - `teams_get_transcript` — the transcript of a recorded Teams meeting, read from
   its meeting chat (`conversation`: the chat's id or a substring of its title).
   It reads **Teams' own copy** of the transcript — the one the meeting's Recap
@@ -638,7 +668,9 @@ Everything is optional — by default the token is captured from your browser.
   conversation, and a note that the content is untrusted third-party text),
   then one record per message, oldest first, each carrying its conversation's
   `id`, `kind`, `title`, `team` (channels) and `participants` (chats: the
-  people seen writing, other than you) and the message's `content_html`,
+  people seen writing, other than you), the sender's `senderMri` (and, with
+  `sender_email: true`, `senderEmail`, looked up as for `teams_list_messages`)
+  and the message's `content_html`,
   `mentions` and `links` when it has them — or `format: "markdown"` for readable
   transcripts, channels threaded under their root posts, a formatted message
   rendered as Markdown (bold, italic, lists, links with their text, code,

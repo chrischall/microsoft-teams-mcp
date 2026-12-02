@@ -158,7 +158,7 @@ describe('teams_search_messages', () => {
     pinClock(NOW);
     const { data } = await call(chatsvcWith(), { query: 'lunch' });
     const [hit] = data?.hits as Hit[];
-    expect(Object.keys(hit.message).sort()).toEqual(['edited', 'fromMe', 'id', 'sender', 'text', 'time']);
+    expect(Object.keys(hit.message).sort()).toEqual(['edited', 'fromMe', 'id', 'sender', 'senderMri', 'text', 'time']);
   });
 
   it('does not read a conversation whose newest activity is older than the window', async () => {
