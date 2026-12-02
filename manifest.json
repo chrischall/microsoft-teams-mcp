@@ -275,7 +275,7 @@
     },
     {
       "name": "teams_create_group_chat",
-      "description": "Start a new group chat with 2–20 people, by MRI, email or name, optionally named (it cannot be deleted afterwards; no message is sent) — asks you to confirm first"
+      "description": "Start a new group chat with 2–20 people, by MRI, email or name, optionally named and optionally post its first message in the same action (the chat cannot be deleted afterwards) — asks you to confirm first"
     },
     {
       "name": "teams_list_activity",

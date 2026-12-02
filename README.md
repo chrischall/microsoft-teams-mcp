@@ -829,6 +829,12 @@ Everything is optional — by default the token is captured from your browser.
     channel mention names a different channel than the one posted to.
   The result says whether the post was found again by reading
   the conversation back (`verified`).
+  A `conversation` that is exactly a person's name (`First Last` or
+  `Last, First`, any case) goes to your 1:1 with them even when group chats
+  or channels also match it; the preview's and result's `conversation`
+  lists those other matches as `other_matches`, so the choice is visible. A
+  partial name, or one matching no single 1:1, is still refused with the
+  candidates.
   `attachments` sends files with the message — up to 10, each at most
   100 MiB, any type — and `text` may then be left out. Each item is exactly
   one of `{ path }` (a local file: absolute or `~/…`, inside your home
@@ -957,14 +963,38 @@ Everything is optional — by default the token is captured from your browser.
   person is a 1:1, which this tool does not create. Sent as one
   `POST /threads` with everyone as a member (Teams makes every group-chat
   member an Admin). Everyone added sees the new chat at once, and **it
-  cannot be deleted afterwards** — only left. No message is sent; post the
-  first one with `teams_send_message`. The preview shows the topic and
-  everyone with their `source` and, from the directory, `email`. The chat is
-  read back and the result is `created` with the new `conversation` (id,
-  title, kind `group`), the `members` and `verified` (everyone and the topic
-  shown). It is not idempotent: `status: "unknown"` means Teams did not
-  confirm the create — check `teams_list_conversations` before retrying,
-  since a blind retry makes a second chat.
+  cannot be deleted afterwards** — only left. The chat is read back and the
+  result is `created` with the new `conversation` (id, title, kind `group`),
+  the `members` and `verified` (everyone and the topic shown). It is not
+  idempotent: `status: "unknown"` means Teams did not confirm the create —
+  check `teams_list_conversations` before retrying, since a blind retry makes
+  a second chat.
+
+  **First message, in the same action.** An optional `message` (with
+  `format` `text`|`markdown` and `mentions`, as for `teams_send_message`) is
+  posted right after the chat is created, to the conversation id Teams
+  returned — never looked up by name. Each mention's `person` must be one of
+  the new chat's members, by display name (or the `people` entry that named
+  them) or MRI; one matching no member (`mention_no_member`) or several
+  (`mention_ambiguous`) is refused before any preview. There is one
+  confirmation for both steps, and its token is bound to the members, the
+  topic and the exact rendered message — changing any of them needs a new
+  preview. The preview shows the members, the topic and `first_message`:
+  the text, the format, `rendered_html` (exactly what is posted) and each
+  mention with the member it resolved to. The result adds `message`:
+  `{status: "sent", message_id, verified}` (verified = found again by its
+  `clientmessageid`). If the chat was created but the message failed, the
+  result is `status: "partial"` with the `conversation` id, `message:
+  {status: "failed", error}` (or `"unknown"` when Teams did not confirm the
+  post — check `teams_list_messages` first) and a ready `retry`
+  (`teams_send_message` to that id, mentions by MRI). Never retry by calling
+  `teams_create_group_chat` again; if it is called again anyway with the
+  same people, topic and message, the server remembers the chat it made (in
+  memory, for a day) and only sends to it — the preview says the chat was
+  already created. When the create itself is unconfirmed (`unknown`),
+  nothing is sent (`message: {status: "not_sent"}`). Without `message` the
+  tool behaves exactly as before. Because a posted message cannot be
+  recalled, the tool is annotated destructive, like `teams_send_message`.
 
 `teams_list_messages` and `teams_list_unread_messages` also write when — and only
 when — you pass `mark_read: true` (see above). Every other tool is
