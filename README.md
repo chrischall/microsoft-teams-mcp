@@ -52,7 +52,8 @@ Three things make the window easier to hit:
   you the chance to act in time.
 - **A Teams tab opened for you (local installs).** On a local install, as a
   chat-service capture starts the server opens `https://teams.cloud.microsoft/`
-  in Chrome (the default browser on Linux/Windows); a loading Teams page lists
+  in your default browser (or the one `TEAMS_BROWSER` names — set it to the
+  browser the bridge runs in, e.g. `Microsoft Edge`); a loading Teams page lists
   its chats through the chat service at once, inside the window, with no click
   needed. At most one tab per 10 minutes; `TEAMS_OPEN_TEAMS_TAB=false` turns it
   off. Never on a hosted install (the browser is not on the server's machine),
@@ -247,10 +248,11 @@ npm i -g @chrischall/microsoft-teams-mcp
 Requires the **ContextMint Bridge** browser extension and `@fetchproxy/cli`,
 on a matching major version. Install the bridge from
 [its releases page](https://github.com/nullnet-app/contextmint-bridge/releases):
-in Chrome, unzip the chrome zip and load it unpacked
-(`chrome://extensions` → Developer mode → Load unpacked). Safari isn't
-available yet (it will ship inside the ContextMint app, which has no public
-download), so use Chrome for now.
+in Chrome, Edge or another Chromium browser, unzip the chrome zip and load it
+unpacked (`chrome://extensions` or `edge://extensions` → Developer mode → Load
+unpacked). Safari isn't available yet (it will ship inside the ContextMint app,
+which has no public download). If the bridge's browser is not your default
+browser, set `TEAMS_BROWSER` to it so the tabs this server opens land there.
 
 ContextMint Bridge is the fetchproxy browser extension under its new name,
 from the same maintainer — fetchproxy's own README
@@ -296,8 +298,9 @@ Everything is optional — by default the token is captured from your browser.
 | `TEAMS_CHATSVC_BASE` | Full override for the API base (default `https://teams.cloud.microsoft/api/chatsvc/<region>/v1`). |
 | `TEAMS_CAPTURE_TIMEOUT` | Seconds to wait for the Teams tab to issue a chat-service request. Defaults to `30`. The bridge deadline is derived from it (window + 15s). |
 | `TEAMS_TOKEN_CACHE` | `false` to keep the captured token in memory only. Defaults to on. |
-| `TEAMS_OPEN_TEAMS_TAB` | `false` to never open the Teams web app in a browser tab when a chat-service token capture starts. Defaults to on for a local install: a capture only sees a request the Teams page makes while it waits, and a freshly loading Teams tab makes one at once, so `https://teams.cloud.microsoft/` opens in Chrome (the default browser on Linux/Windows) at most once per 10 minutes. Never on a hosted install. |
-| `TEAMS_OPEN_SIGNIN_TAB` | `false` to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for (it gets SharePoint's sign-in page), the file's link opens in Chrome once per host so the browser signs in there, and the download is retried for up to 30s. The tab is left open. Local installs only. |
+| `TEAMS_OPEN_TEAMS_TAB` | `false` to never open the Teams web app in a browser tab when a chat-service token capture starts. Defaults to on for a local install: a capture only sees a request the Teams page makes while it waits, and a freshly loading Teams tab makes one at once, so `https://teams.cloud.microsoft/` opens in your default browser (or `TEAMS_BROWSER`) at most once per 10 minutes. Never on a hosted install. |
+| `TEAMS_OPEN_SIGNIN_TAB` | `false` to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for (it gets SharePoint's sign-in page), the file's link opens once per host in your default browser (or `TEAMS_BROWSER`) so the browser signs in there, and the download is retried for up to 30s. The tab is left open. Local installs only. |
+| `TEAMS_BROWSER` | The browser those tabs open in: the one the ContextMint Bridge runs in, when it is not your default browser (e.g. Edge at work). On macOS an app name (`Microsoft Edge`, `Google Chrome`); on Windows/Linux the browser's executable (full path, or a name on `PATH` such as `microsoft-edge`). Unset: the system default browser. Local installs only. |
 | `TEAMS_UPLOAD_DIRS` | Folders (separated by `:`; `;` on Windows) that `attachments` may read local files from. Defaults to your home folder. Hidden files and folders, directories and symlinks are refused either way. Local installs only. |
 | `TEAMS_ONEDRIVE_HOST` | Your OneDrive host (e.g. `contoso-my.sharepoint.com`), where files attached in a chat are uploaded. Defaults to the OneDrive host of a SharePoint host the server already knows (one a shared file was fetched from); set it if a send says it cannot tell which OneDrive to use. |
 | `TEAMS_TOKEN_FILE` | Where the captured token is cached. Defaults to `~/.microsoft-teams-mcp/token.json`. |
@@ -604,7 +607,7 @@ Everything is optional — by default the token is captured from your browser.
   file your account cannot open, or one that could not be fetched, comes back as
   metadata and its open link instead of failing. On a local install, a file on
   a SharePoint host the browser has not signed in to yet opens its link in a
-  Chrome tab (once per host; the tab is left open, `TEAMS_OPEN_SIGNIN_TAB=false`
+  browser tab — the default browser, or `TEAMS_BROWSER` — (once per host; the tab is left open, `TEAMS_OPEN_SIGNIN_TAB=false`
   turns it off) and the download is retried. The caption names the
   conversation beside its id (`title`, plus `participants` for an untitled
   chat), titled as `teams_list_conversations` titles it.
