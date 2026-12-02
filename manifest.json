@@ -44,6 +44,7 @@
         "TEAMS_TOKEN_CACHE": "${user_config.token_cache}",
         "TEAMS_OPEN_SIGNIN_TAB": "${user_config.open_signin_tab}",
         "TEAMS_OPEN_TEAMS_TAB": "${user_config.open_teams_tab}",
+        "TEAMS_BROWSER": "${user_config.browser}",
         "TEAMS_UPLOAD_DIRS": "${user_config.upload_dirs}",
         "TEAMS_ONEDRIVE_HOST": "${user_config.onedrive_host}",
         "TEAMS_TOKEN_FILE": "${user_config.token_file}",
@@ -119,13 +120,19 @@
     "open_signin_tab": {
       "type": "string",
       "title": "Open sign-in tab (optional)",
-      "description": "Optional. Set to false to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for, the file's link opens in Chrome once so the browser signs in there, then the download is retried. The tab is left open.",
+      "description": "Optional. Set to false to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for, the file's link opens once in your default browser (or TEAMS_BROWSER) so the browser signs in there, then the download is retried. The tab is left open.",
       "required": false
     },
     "open_teams_tab": {
       "type": "string",
       "title": "Open a Teams tab for token capture (optional)",
-      "description": "Optional. Set to false to never open the Teams web app in a browser tab when a token capture starts. Defaults to on for a local install (never on a hosted one): a capture only sees a request the Teams page makes while it waits, and a freshly loading Teams tab makes one at once, so the server opens https://teams.cloud.microsoft/ in Chrome (at most once per 10 minutes) as a chat-service token capture begins.",
+      "description": "Optional. Set to false to never open the Teams web app in a browser tab when a token capture starts. Defaults to on for a local install (never on a hosted one): a capture only sees a request the Teams page makes while it waits, and a freshly loading Teams tab makes one at once, so the server opens https://teams.cloud.microsoft/ in your default browser, or TEAMS_BROWSER (at most once per 10 minutes) as a chat-service token capture begins.",
+      "required": false
+    },
+    "browser": {
+      "type": "string",
+      "title": "Browser to open tabs in (optional)",
+      "description": "Optional. The browser to open tabs in (a shared file's sign-in link, the Teams web app for a token capture): the one the ContextMint Bridge runs in, when it is not your default browser. On macOS an app name such as Microsoft Edge or Google Chrome; on Windows or Linux the browser's executable (a full path, or a name on PATH such as microsoft-edge). Unset: the system default browser.",
       "required": false
     },
     "upload_dirs": {

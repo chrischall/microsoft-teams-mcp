@@ -74,14 +74,21 @@
         },
         {
           "name": "TEAMS_OPEN_SIGNIN_TAB",
-          "description": "Set to false to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for, the file's link opens in Chrome once so the browser signs in there, then the download is retried. The tab is left open.",
+          "description": "Set to false to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for, the file's link opens once in your default browser (or TEAMS_BROWSER) so the browser signs in there, then the download is retried. The tab is left open.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
         },
         {
           "name": "TEAMS_OPEN_TEAMS_TAB",
-          "description": "Set to false to never open the Teams web app in a browser tab when a token capture starts. Defaults to on for a local install (never on a hosted one): a capture only sees a request the Teams page makes while it waits, and a freshly loading Teams tab makes one at once, so the server opens https://teams.cloud.microsoft/ in Chrome (at most once per 10 minutes) as a chat-service token capture begins.",
+          "description": "Set to false to never open the Teams web app in a browser tab when a token capture starts. Defaults to on for a local install (never on a hosted one): a capture only sees a request the Teams page makes while it waits, and a freshly loading Teams tab makes one at once, so the server opens https://teams.cloud.microsoft/ in your default browser, or TEAMS_BROWSER (at most once per 10 minutes) as a chat-service token capture begins.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "TEAMS_BROWSER",
+          "description": "The browser to open tabs in (a shared file's sign-in link, the Teams web app for a token capture): the one the ContextMint Bridge runs in, when it is not your default browser. On macOS an app name such as Microsoft Edge or Google Chrome; on Windows or Linux the browser's executable (a full path, or a name on PATH such as microsoft-edge). Unset: the system default browser.",
           "isRequired": false,
           "format": "string",
           "isSecret": false

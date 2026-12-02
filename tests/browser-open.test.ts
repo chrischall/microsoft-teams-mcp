@@ -4,12 +4,29 @@ import { browserOpener, NUDGE_COOLDOWN_MS, teamsTabNudger, TEAMS_WEB_URL } from 
 const URL_OK = 'https://contoso-my.sharepoint.com/personal/u/Documents/a.png';
 
 describe('browserOpener', () => {
-  it('opens the url in Google Chrome on macOS, as one argument with no shell', async () => {
+  it('opens the url in the default browser on macOS, as one argument with no shell — never a named browser', async () => {
     const run = vi.fn(async () => {});
     const open = browserOpener({ platform: 'darwin', run, env: {} });
     expect(open).not.toBeNull();
     await expect(open!(URL_OK)).resolves.toBe(true);
-    expect(run).toHaveBeenCalledWith('open', ['-a', 'Google Chrome', URL_OK]);
+    expect(run).toHaveBeenCalledWith('open', [URL_OK]);
+  });
+
+  it('opens the url in the browser TEAMS_BROWSER names (the one the bridge runs in), on every platform', async () => {
+    const run = vi.fn(async () => {});
+    await browserOpener({ platform: 'darwin', run, env: { TEAMS_BROWSER: 'Microsoft Edge' } })!(URL_OK);
+    expect(run).toHaveBeenLastCalledWith('open', ['-a', 'Microsoft Edge', URL_OK]);
+    await browserOpener({ platform: 'linux', run, env: { TEAMS_BROWSER: 'microsoft-edge' } })!(URL_OK);
+    expect(run).toHaveBeenLastCalledWith('microsoft-edge', [URL_OK]);
+    await browserOpener({ platform: 'win32', run, env: { TEAMS_BROWSER: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe' } })!(URL_OK);
+    expect(run).toHaveBeenLastCalledWith('C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', [URL_OK]);
+  });
+
+  it('ignores a blank TEAMS_BROWSER, and refuses one that looks like an option', async () => {
+    const run = vi.fn(async () => {});
+    await browserOpener({ platform: 'darwin', run, env: { TEAMS_BROWSER: '   ' } })!(URL_OK);
+    expect(run).toHaveBeenLastCalledWith('open', [URL_OK]);
+    expect(browserOpener({ platform: 'darwin', run, env: { TEAMS_BROWSER: '--args' } })).toBeNull();
   });
 
   it('uses xdg-open on Linux and the url handler on Windows', async () => {
@@ -45,7 +62,7 @@ describe('browserOpener', () => {
 
   it('reports false, never throws, when the OS command fails', async () => {
     const run = vi.fn(async () => {
-      throw new Error('Unable to find application named Google Chrome');
+      throw new Error('Unable to find application named Microsoft Edge');
     });
     await expect(browserOpener({ platform: 'darwin', run, env: {} })!(URL_OK)).resolves.toBe(false);
   });
@@ -54,12 +71,14 @@ describe('browserOpener', () => {
 describe('teamsTabNudger', () => {
   const T = 1_770_000_000_000;
 
-  it('opens the Teams web app in Chrome on a local macOS install', async () => {
+  it('opens the Teams web app in the default browser on a local macOS install, or the one TEAMS_BROWSER names', async () => {
     const run = vi.fn(async () => {});
     const nudge = teamsTabNudger({ platform: 'darwin', run, env: {}, now: () => T });
     expect(nudge).not.toBeNull();
     await expect(nudge!()).resolves.toBe(true);
-    expect(run).toHaveBeenCalledWith('open', ['-a', 'Google Chrome', TEAMS_WEB_URL]);
+    expect(run).toHaveBeenCalledWith('open', [TEAMS_WEB_URL]);
+    await teamsTabNudger({ platform: 'darwin', run, env: { TEAMS_BROWSER: 'Microsoft Edge' }, now: () => T })!();
+    expect(run).toHaveBeenLastCalledWith('open', ['-a', 'Microsoft Edge', TEAMS_WEB_URL]);
     expect(TEAMS_WEB_URL).toBe('https://teams.cloud.microsoft/');
   });
 

@@ -17,7 +17,8 @@
  *
  * Only for a local install: the caller uses it only after the browser download
  * has proven the browser runs on this machine (it read the file the browser
- * saved). Off with `TEAMS_OPEN_SIGNIN_TAB=false`.
+ * saved). Off with `TEAMS_OPEN_SIGNIN_TAB=false`. It opens in the system default
+ * browser, or the one `TEAMS_BROWSER` names (the browser the bridge runs in).
  */
 import { execFile } from 'node:child_process';
 import { parseBoolEnv } from '@chrischall/mcp-utils';
@@ -38,20 +39,34 @@ const runCommand: RunCommand = (file, args) =>
   });
 
 /**
- * The command that opens a url in a new browser tab on `platform`, or `null`
- * when there is none. macOS names Google Chrome (where the ContextMint Bridge
- * runs); elsewhere the default browser is the only one there is a portable way
- * to reach. Every form passes the url as ONE argument with no shell, so nothing
- * in it is interpreted.
+ * The browser to open tabs in: `TEAMS_BROWSER`, trimmed — the one the
+ * ContextMint Bridge runs in, when that is not the system default (Edge at
+ * work, say). `undefined` when unset or blank: the default browser. `null`
+ * when it is unusable — a value starting with `-` would read as an option to
+ * `open` or the browser, so it switches the opener off rather than guess.
  */
-function commandFor(platform: NodeJS.Platform | string, url: string): [string, string[]] | null {
+function browserFrom(env: NodeJS.ProcessEnv): string | undefined | null {
+  const raw = env.TEAMS_BROWSER?.trim();
+  if (raw === undefined || raw === '') return undefined;
+  return raw.startsWith('-') ? null : raw;
+}
+
+/**
+ * The command that opens a url in a new browser tab on `platform`, or `null`
+ * when there is none. With no `browser` it is the system default browser —
+ * never a named one, since the bridge may run in any Chromium browser (Chrome,
+ * Edge, …). With `browser` (from `TEAMS_BROWSER`) it is that one: an app name
+ * on macOS (`open -a`), else the browser's executable, run directly. Every form
+ * passes the url as ONE argument with no shell, so nothing in it is interpreted.
+ */
+function commandFor(platform: NodeJS.Platform | string, url: string, browser?: string): [string, string[]] | null {
   switch (platform) {
     case 'darwin':
-      return ['open', ['-a', 'Google Chrome', url]];
+      return browser !== undefined ? ['open', ['-a', browser, url]] : ['open', [url]];
     case 'linux':
-      return ['xdg-open', [url]];
+      return browser !== undefined ? [browser, [url]] : ['xdg-open', [url]];
     case 'win32':
-      return ['rundll32', ['url.dll,FileProtocolHandler', url]];
+      return browser !== undefined ? [browser, [url]] : ['rundll32', ['url.dll,FileProtocolHandler', url]];
     default:
       return null;
   }
@@ -78,12 +93,14 @@ export function browserOpener(
 ): OpenInBrowser | null {
   const env = opts.env ?? process.env;
   if (!parseBoolEnv('TEAMS_OPEN_SIGNIN_TAB', { env, default: true })) return null;
+  const browser = browserFrom(env);
+  if (browser === null) return null;
   const platform = opts.platform ?? process.platform;
-  if (commandFor(platform, 'https://x.sharepoint.com/') === null) return null;
+  if (commandFor(platform, 'https://x.sharepoint.com/', browser) === null) return null;
   const run = opts.run ?? runCommand;
   return async (url) => {
     if (!isOpenableSharePointUrl(url)) return false;
-    const [file, args] = commandFor(platform, url)!;
+    const [file, args] = commandFor(platform, url, browser)!;
     try {
       await run(file, args);
       return true;
@@ -126,8 +143,10 @@ export function teamsTabNudger(
   if (isHostedEnv(env)) return null;
   if (!parseBoolEnv('TEAMS_OPEN_TEAMS_TAB', { env, default: true })) return null;
   if (parseBoolEnv('TEAMS_DISABLE_FETCHPROXY', { env })) return null;
+  const browser = browserFrom(env);
+  if (browser === null) return null;
   const platform = opts.platform ?? process.platform;
-  const command = commandFor(platform, TEAMS_WEB_URL);
+  const command = commandFor(platform, TEAMS_WEB_URL, browser);
   if (command === null) return null;
   const run = opts.run ?? runCommand;
   const now = opts.now ?? Date.now;
