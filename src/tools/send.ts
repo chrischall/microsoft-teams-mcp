@@ -41,7 +41,8 @@ import {
 import { htmlToText, localIsoTime, normaliseMessage, SELF_CHAT, senderMri } from '../model.js';
 import { resolveListed } from './conversation.js';
 import { wrapApiError } from './errors.js';
-import { MRI, recentSenders } from './people.js';
+import { personMri, recentSenders } from './people.js';
+import { CHANNEL_ID, checkMentions, mentionScope, scopeById, scopeByName, type MentionScope, type ResolvedMention } from './mention-check.js';
 import {
   THIRD_PARTY_NAMES_NOTE,
   untrustedField,
@@ -100,7 +101,11 @@ export const mentionArg = z.object({
   person: z
     .string()
     .min(1)
-    .describe('Who to mention: an MRI (8:orgid:…), or a display name matched among recent senders in this conversation.'),
+    .describe(
+      'Who to mention: an MRI (8:orgid:…) or bare Entra object id, a display name matched among recent senders in this ' +
+        'conversation, or — to mention a channel — the id (19:…@thread.tacv2) or exact name of the channel being ' +
+        'posted to or of its team.',
+    ),
 });
 
 /**
@@ -126,28 +131,43 @@ export async function resolveTarget(
 }
 
 /**
- * Each mention's MRI: an MRI is taken as-is; a name must match exactly one
- * recent sender (exactly, else as a substring, ignoring case). Ambiguous or
- * unknown is an error naming the candidates — never a guess.
+ * Each mention's MRI: an MRI is taken as-is (a bare Entra object id as
+ * `8:orgid:<id>`; a channel/team id is a channel mention); the exact name of
+ * the channel being posted to or its team (`scope`) is that channel/team;
+ * any other name must match exactly one recent sender (exactly, else as a
+ * substring, ignoring case). Ambiguous or unknown is an error naming the
+ * candidates — never a guess. `senders` loads the recent senders (shared with
+ * the preview's mention check, so they are read once).
  */
 export async function resolveMentions(
   chatsvc: ChatServiceClient,
   conversationId: string,
   mentions: readonly { name_in_text: string; person: string }[],
-): Promise<{ target: MentionTarget; person: string }[]> {
+  opts: { scope?: MentionScope; senders?: () => Promise<ReadonlyMap<string, string>> } = {},
+): Promise<ResolvedMention[]> {
   if (mentions.length === 0) return [];
-  const senders = mentions.every((m) => MRI.test(m.person.trim()))
-    ? new Map<string, string>()
-    : await recentSenders(chatsvc, conversationId);
+  const { scope } = opts;
+  const byName = (p: string) => personMri(p) === undefined && scopeByName(scope, p) === undefined;
+  const senders = mentions.some((m) => byName(m.person.trim()))
+    ? await (opts.senders ?? (() => recentSenders(chatsvc, conversationId)))()
+    : new Map<string, string>();
   const known = [...senders].map(([mri, name]) => ({ mri, name }));
 
   return mentions.map(({ name_in_text, person }) => {
     const p = person.trim();
-    if (MRI.test(p)) return { target: { text: name_in_text, mri: p }, person: p };
+    const mri = personMri(p);
+    if (mri !== undefined) {
+      if (CHANNEL_ID.test(mri)) return { target: { text: name_in_text, mri }, person: p, ...scopeById(scope, mri) };
+      return { target: { text: name_in_text, mri }, person: p, type: 'person' as const };
+    }
+    const place = scopeByName(scope, p);
+    if (place !== undefined) return { target: { text: name_in_text, mri: place.id }, person: place.name, type: place.type, name: place.name };
     const q = p.toLowerCase();
     const exact = known.filter((k) => k.name.toLowerCase() === q);
     const found = exact.length > 0 ? exact : known.filter((k) => k.name.toLowerCase().includes(q));
-    if (found.length === 1) return { target: { text: name_in_text, mri: found[0].mri }, person: found[0].name };
+    if (found.length === 1) {
+      return { target: { text: name_in_text, mri: found[0].mri }, person: found[0].name, type: 'person' as const, name: found[0].name };
+    }
     // Candidate names are other people's display names: JSON-quoted and
     // flagged as data, as a read tool's envelope would.
     if (found.length > 1) {
@@ -167,9 +187,15 @@ export async function resolveMentions(
     throw new McpToolError(`No recent sender in this conversation is called "${person}".`, {
       hint:
         (some ? `Recent senders: ${some}. ${THIRD_PARTY_NAMES_NOTE} ` : '') +
-        'Pass an exact display name, or the person\'s MRI (8:orgid:…) as person.',
+        "Pass an exact display name, the person's MRI (8:orgid:…), or — to mention the channel — its id or exact name.",
     });
   });
+}
+
+/** Load `load` once, however many times the result is asked for. */
+export function once<T>(load: () => Promise<T>): () => Promise<T> {
+  let p: Promise<T> | undefined;
+  return () => (p ??= load());
 }
 
 /** The message a quote points at, read for its sender and text. */
@@ -244,6 +270,12 @@ async function threadRoot(chatsvc: ChatServiceClient, channelId: string, id: str
   }
 }
 
+/** The action line's word on "@name"s that are not mentions, so it shows in the one-line summary too. */
+export function unmatchedNote(count: number): string {
+  if (count === 0) return '';
+  return `, with ${count} @name${count === 1 ? ' that is' : 's that are'} not a mention (sent as plain text)`;
+}
+
 /**
  * A send that may or may not have landed becomes a `status: "unknown"`
  * result, never an error: an error invites a fresh preview and a second post.
@@ -294,9 +326,16 @@ export function registerSendTools(
         'the chat\'s members; in a channel, to the channel\'s folder of the team\'s SharePoint "Shared Documents". They show ' +
         'as file cards, as when Teams sends a file; text may then be left out. A file that cannot be uploaded or shared ' +
         'stops the send — the message is never posted without its files. ' +
+        'A mention\'s person may also be a bare Entra object id, or the id (19:…@thread.tacv2) or exact name of the ' +
+        'channel being posted to or of its team, to mention that channel or team. An "@name" in text that no mention ' +
+        'covers is sent as plain text and notifies nobody: the preview lists it as unmatched_mentions (with ' +
+        'mention_warning) above the text — a warning, not a refusal. ' +
         CONFIRM_FLOW_SENTENCE +
         ' The preview shows the conversation and exactly what would be posted, says in plain words what ' +
-        'is quoted (quoting: the sender, time and text, or "none"), warns when reply_to is set, and lists each attached ' +
+        'is quoted (quoting: the sender, time and text, or "none"), warns when reply_to is set, shows each mention ' +
+        '(mentions_summary, and per mention its mention_type person|channel|team, resolved name, MRI and, for a person, ' +
+        'in_conversation true|false|"unknown"; mention_notes when someone is not a member or a channel is not the one ' +
+        'posted to), and lists each attached ' +
         'file (name, size, type, SHA-256, destination) and who gets access; nothing is uploaded until it is confirmed, and ' +
         'a file that changed in between is refused. ' +
         CONFIRM_INJECTION_RULE +
@@ -361,7 +400,17 @@ export function registerSendTools(
 
         if (inChannel && reply_to !== undefined) await threadRoot(chatsvc, target.id, reply_to, me);
         const q = quoteId !== undefined ? await quoted(chatsvc, target.id, quoteId) : undefined;
-        const people = await resolveMentions(chatsvc, target.id, mentions ?? []);
+        const senders = once(() => recentSenders(chatsvc, target.id));
+        const scope = await mentionScope(chatsvc, me, target, mentions ?? []);
+        const people = await resolveMentions(chatsvc, target.id, mentions ?? [], { scope, senders });
+        const checked = await checkMentions(chatsvc, {
+          target,
+          me,
+          text,
+          mentions: people.map((p, i) => ({ ...p, name_in_text: mentions![i].name_in_text })),
+          scope,
+          senders,
+        });
         const rendered =
           text === '' && people.length === 0
             ? { html: '', mentions: [] as ReturnType<typeof renderMessageHtml>['mentions'] }
@@ -402,7 +451,8 @@ export function registerSendTools(
             `Post a message to ${target.kind} ${JSON.stringify(target.title)}` +
             (q ? `, quoting ${JSON.stringify(q.senderName)}` : ', no quote') +
             (inChannel && reply_to !== undefined ? `, in the thread under ${reply_to}` : '') +
-            (plan ? `, with ${plan.files.length} attached file${plan.files.length === 1 ? '' : 's'}` : ''),
+            (plan ? `, with ${plan.files.length} attached file${plan.files.length === 1 ? '' : 's'}` : '') +
+            unmatchedNote(checked.unmatched),
           // The signed-in user, so an approval minted under one account never posts as another.
           account: me,
           target: postTo,
@@ -414,20 +464,12 @@ export function registerSendTools(
             conversation: untrustedField(target),
             quoting,
             ...(replyWarning ? { warning: replyWarning } : {}),
+            // Mention warnings sit ABOVE the text, where they are read first.
+            ...checked.above,
             text,
             format,
             ...(inChannel && reply_to !== undefined ? { thread_root: reply_to } : {}),
-            ...(people.length > 0
-              ? {
-                  mentions: untrustedField(
-                    people.map((p, i) => ({
-                      name_in_text: mentions![i].name_in_text,
-                      person: p.person,
-                      mri: p.target.mri,
-                    })),
-                  ),
-                }
-              : {}),
+            ...(people.length > 0 ? { mentions: untrustedField(checked.mentions) } : {}),
             ...(q
               ? { quoted_message: untrustedField({ id: q.id, sender: q.senderName, preview: clipText(q.text, PREVIEW_CHARS) }) }
               : {}),

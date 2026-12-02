@@ -59,11 +59,12 @@ describe('formatBody', () => {
   ];
 
   it('returns messages untouched in full', () => {
-    expect(formatBody('group', chat, 'full')).toEqual({ messages: chat });
+    expect(formatBody('group', chat, 'full')).toEqual({ message_count: 2, messages: chat });
   });
 
   it('keeps only id, time, time_local, sender, text and a non-empty subject in compact', () => {
     expect(formatBody('group', chat, 'compact')).toEqual({
+      message_count: 2,
       messages: [
         {
           id: String(T0),
@@ -84,7 +85,10 @@ describe('formatBody', () => {
       msg(T0 + MIN),
       msg(T0 + 2 * MIN, { replyTo: String(T0 + MIN), reactions: [{ key: 'like', count: 2, byMe: true }] }),
     ];
+    const flat = (m: NormalisedMessage, root: number) => ({ id: m.id, time: m.time, sender: 'Example Person', text: m.text, thread_root_id: String(root) });
     expect(formatBody('channel', posts, 'compact')).toEqual({
+      message_count: 3,
+      messages: [flat(posts[0], T0 - MIN), flat(posts[1], T0 + MIN), flat(posts[2], T0 + MIN)],
       threads: [
         {
           root: { id: String(T0 - MIN), missing: true },
@@ -140,12 +144,16 @@ describe('formatBody', () => {
 
     it('puts the fetched root on its thread, marked outside_window, in full', () => {
       expect(formatBody('channel', posts, 'full', roots)).toEqual({
+        message_count: 2,
+        messages: posts.map((p) => ({ ...p, thread_root_id: outside.id })),
         threads: [{ root: { ...outside, outside_window: true }, replies: posts }],
       });
     });
 
     it('keeps outside_window on the compact root', () => {
       expect(formatBody('channel', posts, 'compact', roots)).toEqual({
+        message_count: 2,
+        messages: posts.map((p) => ({ id: p.id, time: p.time, sender: 'Example Person', text: p.text, thread_root_id: outside.id })),
         threads: [
           {
             root: { id: outside.id, time: outside.time, sender: 'Example Person', text: 'old root', subject: 'Old plan', outside_window: true },
@@ -168,9 +176,11 @@ describe('formatBody', () => {
     it('ignores a fetched root for a chat, and one the window already holds', () => {
       const inWindow = msg(T0 - MIN, { text: 'in-window copy' });
       expect(formatBody('channel', [inWindow, ...posts], 'full', roots)).toEqual({
+        message_count: 3,
+        messages: [inWindow, ...posts].map((p) => ({ ...p, thread_root_id: inWindow.id })),
         threads: [{ root: inWindow, replies: posts }],
       });
-      expect(formatBody('group', posts, 'full', roots)).toEqual({ messages: posts });
+      expect(formatBody('group', posts, 'full', roots)).toEqual({ message_count: 2, messages: posts });
     });
   });
 });

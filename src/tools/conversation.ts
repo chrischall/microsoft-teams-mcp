@@ -463,9 +463,10 @@ export function registerConversationTools(server: McpServer, { chatsvc }: Pick<T
         'text (never truncated; table cells separated by " | "; lists numbered or bulleted), subject, edited/deleted flags and attachments; ' +
         'a formatted message also carries content_html (its body as sanitised HTML: bold, lists, links, code, quotes, mentions), ' +
         'mentions ([{mri, displayName}], who was @mentioned) and links ([{href, text}]), each absent when there is none; ' +
-        'a channel is returned as threads, ' +
+        'every result has message_count (0 for an empty window, with messages []). A channel returns messages too — ' +
+        'flat, roots and replies in time order, each with thread_root_id — AND threads, ' +
         'each root post with its replies. A root older than the window is fetched and marked outside_window: ' +
-        'true (it is context, not counted or cursored); up to ' +
+        'true (it is context, in threads only: not in messages, counted or cursored); up to ' +
         `${MAX_ROOT_FETCHES} roots are fetched per call, and any beyond that or that cannot be fetched is ` +
         '{ id, missing: true }. ' +
         'unread_only returns just the messages the user has not read; since stops at a time; ' +

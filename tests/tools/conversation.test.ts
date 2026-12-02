@@ -268,7 +268,9 @@ describe('teams_list_messages', () => {
     ];
     const { data } = await call(chatsvcWith(msgs), { conversation: 'design', since: new Date(T0).toISOString() });
 
-    expect(data).not.toHaveProperty('messages');
+    // Flat too: the in-window posts in time order (the missing root is not one of them).
+    expect((data?.messages as Msg[]).map((m) => m.text)).toEqual(['late reply to old root', 'new post', 'reply A', 'reply B']);
+    expect(data?.message_count).toBe(4);
     expect(data?.conversation).toMatchObject({ id: CHANNEL, kind: 'channel', team: 'Platform Team' });
     const threads = data?.threads as Thread[];
     expect(threads).toHaveLength(2);

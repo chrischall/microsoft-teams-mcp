@@ -235,9 +235,10 @@ export function registerUnreadTools(server: McpServer, { chatsvc }: Pick<TeamsDe
         'Get every unread message across all the chats and channels the signed-in user is in ' +
         '(or those matching kinds / query), grouped by conversation, most recent activity ' +
         'first. Each conversation comes with its summary (id, kind, title, team) and only the ' +
-        'messages the user has not read, oldest first; a channel\'s are grouped as threads ' +
+        'messages the user has not read, oldest first, and message_count; a channel\'s are listed flat (each with ' +
+        'thread_root_id) and also grouped as threads ' +
         'under their root post. A root the user already read is fetched and marked outside_window: true ' +
-        `(it is context, not unread or counted); up to ${MAX_ROOT_FETCHES} roots are fetched per call, and ` +
+        `(it is context, in threads only: not unread, listed or counted); up to ${MAX_ROOT_FETCHES} roots are fetched per call, and ` +
         'any beyond that or that cannot be fetched is { id, missing: true }. Exact, as in ' +
         'Teams: every conversation with activity past its read marker (or never opened) is read ' +
         'past the marker and kept only if it holds a real message from someone else, so a call ' +

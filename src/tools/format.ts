@@ -17,6 +17,11 @@
  * summary), or — when it could not be fetched — a `{ id, missing: true }`
  * placeholder (`root_missing`).
  *
+ * Every format reports `message_count` (the messages read, never an
+ * outside-window root). In full and compact a channel ALSO lists its messages
+ * flat, as `messages` (each with `thread_root_id`), beside `threads` — so
+ * reading `messages` works the same for a chat and a channel.
+ *
  * Every format keeps the conversation's id, and everything else a read reports
  * (unread_count, next_cursor, truncated, …) is the same in all three: the
  * format only changes how the messages are shown, never which were read.
@@ -39,6 +44,8 @@ export const formatArg = z
 
 /** Shared description text for the `format` argument. */
 export const FORMAT_DESCRIPTION =
+  'In full and compact a channel lists its messages flat (messages, each with thread_root_id) as well as threads; ' +
+  'every format has message_count. ' +
   'format "compact" trims each message to id, time, sender and text, and the conversation to id, kind ' +
   'and title; format "summary" returns no messages, only message_count, newest_time and, for a channel, ' +
   'threads of { root_id, subject, reply_count, newest_time } — every format keeps the conversation id. ';
@@ -159,10 +166,19 @@ export function formatConversation(
   return { id, kind, title, ...(team !== undefined ? { team } : {}) };
 }
 
+/** Which thread a channel message belongs to: its root's id (a root's own id). */
+const withRoot = <T>(m: NormalisedMessage, shown: T): T & { thread_root_id: string } => ({
+  ...shown,
+  thread_root_id: m.replyTo ?? m.id,
+});
+
 /**
- * A conversation's oldest-first messages as a result shows them: `messages`
- * (or a channel's `threads`, with `roots` fetched from outside the window) in
- * full or compact, or their summary.
+ * A conversation's oldest-first messages as a result shows them, in full or
+ * compact: `message_count` and `messages` for every kind — for a channel the
+ * flat list (roots and replies in time order, each with `thread_root_id`) AND
+ * its `threads` (with `roots` fetched from outside the window) — or, in
+ * summary, just the counts. A root from outside the window is context: it
+ * shows in `threads` only, never in `messages` or `message_count`.
  */
 export function formatBody(
   kind: ConversationKind,
@@ -179,13 +195,20 @@ export function formatBody(
     };
   }
   if (format === 'compact') {
-    if (!channel) return { messages: messages.map(compactMessage) };
+    if (!channel) return { message_count: messages.length, messages: messages.map(compactMessage) };
     return {
+      message_count: messages.length,
+      messages: messages.map((m) => withRoot(m, compactMessage(m))),
       threads: groupThreads(messages, roots).map(({ root, replies }) => ({
         root: compactRoot(root),
         replies: replies.map(compactMessage),
       })),
     };
   }
-  return channel ? { threads: groupThreads(messages, roots) } : { messages: [...messages] };
+  if (!channel) return { message_count: messages.length, messages: [...messages] };
+  return {
+    message_count: messages.length,
+    messages: messages.map((m) => withRoot(m, m)),
+    threads: groupThreads(messages, roots),
+  };
 }
