@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.16.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.15.2...v0.16.0) (2026-12-04)
+
+
+### Features
+
+* **meetings:** find a meeting's Teams chat from its Outlook event ([#169](https://github.com/chrischall/microsoft-teams-mcp/issues/169)) ([c0b5488](https://github.com/chrischall/microsoft-teams-mcp/commit/c0b5488816d16232b9dcf12d6cecd70a0966ac28))
+
+
+### Bug Fixes
+
+* **meetings:** find the exact meeting chat even when a series match is read first ([#172](https://github.com/chrischall/microsoft-teams-mcp/issues/172)) ([178bfa3](https://github.com/chrischall/microsoft-teams-mcp/commit/178bfa3403d10082a61c30654a3d5b90a279218f))
+
 ## [0.15.2](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.15.1...v0.15.2) (2026-12-04)
 
 
