@@ -9,12 +9,11 @@
  * "King, Greg" — one person who posts everywhere — so a list could not tell
  * them apart and name resolution was always ambiguous.
  *
- * This server has no member-list call: nothing in the recorded API notes
- * (`docs/plans/2026-10-10-chatsvc-api.md`) or the fixtures shows one (a
- * `threads/{id}` read, say) working with the captured chat-service token, so
- * none is guessed at. Every message does carry its sender's name and MRI, so
- * reading a chat's recent messages names the people in it — the members who
- * WROTE in that sample, not every member.
+ * The title is built from who WROTE (a sample of recent messages), not from
+ * the chat's member list: the member list (`members.ts`, `GET /threads/{id}`)
+ * carries MRIs only, no names, and a title should not move whenever someone
+ * silent is added. Who is actually IN a chat — titled or not — is
+ * `members.ts`' `participants`, read from that member list.
  *
  * The title is a pure function of that sampled set of people: they are sorted
  * by display name (lower-cased, compared by code unit — no locale rules — and

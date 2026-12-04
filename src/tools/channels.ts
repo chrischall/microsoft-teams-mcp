@@ -78,7 +78,7 @@ export function registerChannelTools(server: McpServer, { chatsvc }: Pick<TeamsD
     async ({ unread_only, include_hidden, since_days, query, limit }) => {
       try {
         // Channels are never untitled group chats, so there is nothing to retitle.
-        const { rows, retitle: _retitle, ...unreadInfo } = await listSummaries(chatsvc, {
+        const { rows, retitle: _retitle, context: _context, ...unreadInfo } = await listSummaries(chatsvc, {
           kinds: ['channel'],
           unread_only,
           include_hidden,

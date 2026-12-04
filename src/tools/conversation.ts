@@ -59,6 +59,7 @@ import {
   type MarkSkip,
 } from './markread.js';
 import { workMeta } from './hints.js';
+import { namedMemberList, namesFromListing, namesFromMessages, participantFields, PARTICIPANTS_DESCRIPTION, type ParticipantFields } from './members.js';
 import { assertSenderEmail, SENDER_EMAIL_DESCRIPTION, senderEmailArg, senderEmailReport } from './sender-email-arg.js';
 import { withSenderEmails } from '../sender-email.js';
 
@@ -232,6 +233,26 @@ interface ReadOne {
 }
 
 /**
+ * The conversation as a read shows it (`formatConversation`) and, in full
+ * format, who is in it (`members.ts`): its member list named from the
+ * messages just read, a sample of recent ones and the listing — or, where
+ * that list cannot be read (a channel, a failed read), why not.
+ */
+async function shownConversation(
+  chatsvc: ChatServiceClient,
+  raw: readonly RawConversation[],
+  me: string,
+  summary: ConversationSummary,
+  format: ReadFormat,
+  fetched: readonly RawMessage[],
+): Promise<ReturnType<typeof formatConversation> | (Omit<ConversationSummary, 'participants'> & ParticipantFields)> {
+  if (format !== 'full') return formatConversation(summary, format);
+  const list = await namedMemberList(chatsvc, me, summary, namesFromMessages(fetched), namesFromListing(raw, me, [summary]));
+  const { participants: fallback, ...rest } = summary;
+  return { ...rest, ...participantFields(list, fallback) };
+}
+
+/**
  * One page of a conversation from a `from` position: everything since it read
  * (`readFrom`), its real messages (unread ones with `unreadOnly`) taken oldest
  * first (`takePage`).
@@ -269,7 +290,7 @@ async function readOneFrom(
     conv,
     newest: newestId(page),
     result: {
-      conversation: formatConversation(summary, format),
+      conversation: await shownConversation(chatsvc, raw, me, summary, format, fetched),
       ...formatBody(summary.kind, messages, format, outsideRoots),
       ...fromReport(pos, next, has_more),
     },
@@ -357,7 +378,7 @@ async function readOne(
       : undefined;
 
   const result = {
-    conversation: formatConversation(confirmUnread(summary, unread_count, exact), format),
+    conversation: await shownConversation(chatsvc, raw, me, confirmUnread(summary, unread_count, exact), format, fetched),
     unread_count,
     ...(exact ? {} : { unread_count_scope: 'window' as const }),
     ...formatBody(summary.kind, messages, format, outsideRoots),
@@ -469,7 +490,10 @@ export function registerConversationTools(
         'senderMri (the sender\'s MRI, 8:orgid:…, to pass to teams_get_profile), ' +
         'a formatted message also carries content_html (its body as sanitised HTML: bold, lists, links, code, quotes, mentions), ' +
         'mentions ([{mri, displayName}], who was @mentioned) and links ([{href, text}]), each absent when there is none; ' +
-        'every result has message_count (0 for an empty window, with messages []). A channel returns messages too — ' +
+        'every result has message_count (0 for an empty window, with messages []). ' +
+        'In full format the conversation also says who is in it: ' +
+        PARTICIPANTS_DESCRIPTION +
+        ' A channel returns messages too — ' +
         'flat, roots and replies in time order, each with thread_root_id — AND threads, ' +
         'each root post with its replies. A root older than the window is fetched and marked outside_window: ' +
         'true (it is context, in threads only: not in messages, counted or cursored); up to ' +

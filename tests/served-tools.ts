@@ -25,6 +25,7 @@ import { registerTranscriptTools } from '../src/tools/transcript.js';
 import { registerRecapTools } from '../src/tools/recap.js';
 import { registerUploadSlotTools } from '../src/tools/upload-slots.js';
 import { registerProfileTools } from '../src/tools/profile.js';
+import { registerChatMembersTools } from '../src/tools/chat-members.js';
 import type { AttachmentUploader } from '../src/file-upload.js';
 
 export async function servedTools() {
@@ -53,6 +54,7 @@ export async function servedTools() {
     registerDeleteTools(server, deps);
     registerMarkReadTools(server, deps);
     registerGroupChatTools(server, deps);
+    registerChatMembersTools(server, deps);
     registerActivityTools(server, deps);
     registerSearchTools(server, deps);
     registerHealthcheckTool(server, deps);
