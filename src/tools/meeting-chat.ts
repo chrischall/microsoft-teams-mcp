@@ -24,7 +24,7 @@ import { z } from 'zod';
 import { errorStatusOf, McpToolError, toolAnnotations } from '@chrischall/mcp-utils';
 import type { ChatServiceClient, RawConversation, RawThread } from '../chatsvc.js';
 import type { TeamsDeps } from '../deps.js';
-import { isGoid, joinUrlKey, matchGoid, parseJoinUrl, type JoinUrl } from '../meeting-chat.js';
+import { cleanGoid, isGoid, joinUrlKey, matchGoid, parseJoinUrl, type JoinUrl } from '../meeting-chat.js';
 import { conversationKind, conversationSummary, lastChangeMs, type ConversationKind } from '../model.js';
 import { isOccurrenceDate, parseMeetingInfo, type MeetingInfo } from '../recap.js';
 import { wrapApiError } from './errors.js';
@@ -113,6 +113,19 @@ function matchIds(q: Query, m: MeetingInfo): IdMatch | undefined {
     if (g !== undefined) return g === 'exact' ? 'ical_uid_exact' : 'ical_uid_series';
   }
   return undefined;
+}
+
+/**
+ * The best id match this query can produce, so the thread scan stops early only
+ * on a match nothing later could beat (#170). A /meet/ link is matched as
+ * itself. An occurrence's iCalUId (instance-date bytes set) is expected to land
+ * on its series' chat, since Teams keeps one chat per series. Any other iCalUId
+ * stops only on an exact match.
+ */
+function bestPossible(q: Query): IdMatch | undefined {
+  if (q.join?.kind === 'meet') return 'join_url';
+  if (q.icalUid === undefined) return undefined;
+  return cleanGoid(q.icalUid) === q.icalUid.toUpperCase() ? 'ical_uid_exact' : 'ical_uid_series';
 }
 
 function matchSubject(q: Query, m: MeetingInfo, title: string): boolean {
@@ -256,7 +269,11 @@ export function registerMeetingChatTools(server: McpServer, { chatsvc }: Pick<Te
           const subjectMatch = matchSubject(q, m, title);
           if (idMatch !== undefined || subjectMatch) candidates.push({ conv: { id, kind, title }, meeting: m, idMatch, subjectMatch });
         };
-        const idFound = () => candidates.some((c) => c.idMatch !== undefined);
+        const target = bestPossible(q);
+        // Stop reading once a match ranks as well as this query allows; a weaker
+        // one keeps the scan going, so a better chat in a later batch still wins.
+        const bestFound = () =>
+          target !== undefined && candidates.some((c) => c.idMatch !== undefined && ID_RANK[c.idMatch] <= ID_RANK[target]);
 
         // The listing's own meeting JSON first: no calls.
         const toRead: RawConversation[] = [];
@@ -274,7 +291,7 @@ export function registerMeetingChatTools(server: McpServer, { chatsvc }: Pick<Te
         let threadReads = 0;
         let unreadable = 0;
         const bounded = toRead.slice(0, MAX_THREAD_READS);
-        for (let i = 0; i < bounded.length && !idFound(); i += THREAD_READ_CONCURRENCY) {
+        for (let i = 0; i < bounded.length && !bestFound(); i += THREAD_READ_CONCURRENCY) {
           const batch = bounded.slice(i, i + THREAD_READ_CONCURRENCY);
           const threads = await Promise.all(
             batch.map(async (c) => {
@@ -292,7 +309,7 @@ export function registerMeetingChatTools(server: McpServer, { chatsvc }: Pick<Te
           batch.forEach((c, j) => consider(c, threads[j] && parseMeetingInfo(threads[j])));
         }
 
-        const capped = !idFound() && toRead.length > MAX_THREAD_READS;
+        const capped = !bestFound() && toRead.length > MAX_THREAD_READS;
         const scanned = {
           meeting_chats: inWindow.length,
           from_listing: fromListing,
