@@ -308,6 +308,10 @@
       "description": "Get what a meeting's Recap tab shows — recordings, transcripts, meeting notes, attendance reports and shared files — per occurrence"
     },
     {
+      "name": "teams_find_meeting_chat",
+      "description": "Find an Outlook calendar event's Teams meeting chat from its join link, iCalUId or subject, to read or post in it or get its recap"
+    },
+    {
       "name": "teams_get_chat_members",
       "description": "List who is in a chat from its own member list (titled, untitled and meeting chats) and check whether given people are in it before @-mentioning them"
     },

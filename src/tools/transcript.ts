@@ -24,6 +24,7 @@ import { listRecordings, parseRecording, parseVtt, renderTranscriptText, transcr
 import { AmbiguousConversationError, ambiguousResult, resolveListed } from './conversation.js';
 import { wrapApiError } from './errors.js';
 import { workMeta } from './hints.js';
+import { OUTLOOK_CALENDAR_POINTER } from './meeting-chat.js';
 import { EXPORT_OUTPUT_ENV, EXPORT_SERVER_NAME } from './export.js';
 import { untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
 
@@ -60,7 +61,8 @@ export function registerTranscriptTools(server: McpServer, { chatsvc }: Pick<Tea
         `<meeting>-<time>.vtt and .txt instead (on a local install into a fresh folder under dest, else ${EXPORT_OUTPUT_ENV}, ` +
         `else ~/Downloads/${EXPORT_SERVER_NAME}; on a hosted install as a zip behind a signed link) and returns where. ` +
         "Teams' copy expires after about four weeks: an expired one is an error naming the recording, its play_url and the others, not another recording. " +
-        'Does not mark anything read.' +
+        'Does not mark anything read. ' +
+        OUTLOOK_CALENDAR_POINTER +
         UNTRUSTED_DESCRIPTION_SUFFIX,
       _meta: workMeta('lookup', { aliases: ['transcript', 'meeting transcript', 'recording', 'recap', 'vtt', 'what was said'] }),
       // save writes a local file the user asked for; nothing in Teams changes.

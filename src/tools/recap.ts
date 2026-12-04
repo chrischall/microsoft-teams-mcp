@@ -19,6 +19,7 @@ import { isOccurrenceDate, occurrenceUid, parseMeetingInfo, summarizeRecap, type
 import { AmbiguousConversationError, ambiguousResult, resolveListed } from './conversation.js';
 import { wrapApiError } from './errors.js';
 import { workMeta } from './hints.js';
+import { OUTLOOK_CALENDAR_POINTER } from './meeting-chat.js';
 import { untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
 
 /** Messages read for the days a recurring meeting met (newest first). */
@@ -76,7 +77,8 @@ export function registerRecapTools(server: McpServer, { chatsvc, recap }: Pick<T
         '(their text is not read). A recurring meeting has one recap per occurrence: pass date (YYYY-MM-DD) for one, else ' +
         `the newest day the chat shows a call on that has a recap is returned (up to ${MAX_PROBE} tried), with series ` +
         '(what belongs to the whole series) and other_occurrences (other call days, newest first). For the transcript text ' +
-        'use teams_get_transcript. Uses its own token, captured when a Recap tab is opened in Teams. Does not mark anything read.' +
+        'use teams_get_transcript. Uses its own token, captured when a Recap tab is opened in Teams. Does not mark anything read. ' +
+        OUTLOOK_CALENDAR_POINTER +
         UNTRUSTED_DESCRIPTION_SUFFIX,
       _meta: workMeta('lookup', {
         aliases: ['recap', 'meeting recap', 'meeting notes', 'attendance report', 'attendance', 'recording link', 'intelligent recap', 'ai notes'],
