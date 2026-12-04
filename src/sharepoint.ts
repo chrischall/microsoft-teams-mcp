@@ -25,8 +25,14 @@
  * As with `chatsvc.ts`, once a token is held every request is a plain Node
  * `fetch` — the bridge is only ever touched to capture the token.
  */
-import { readFile, rm } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rm, stat } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fetchBounded, McpToolError, parseBoolEnv } from '@chrischall/mcp-utils';
+import { isHostedEnv } from '@chrischall/mcp-utils/export';
 import { describeTransportFailure } from './network-error.js';
 import { createCapturedTokenManager, type TokenManager } from '@chrischall/mcp-utils/session';
 import { createSharePointTokenCache, type SharePointTokenCache } from './sharepoint-token-cache.js';
@@ -72,6 +78,26 @@ const GRANT_NEEDED = Symbol('download-grant-needed');
 const SIGN_IN = Symbol('sign-in-page');
 
 type Downloaded = { mimeType: string; data: Buffer; size: number };
+
+/**
+ * A file handed back ON DISK rather than in memory: a temp file the caller now
+ * owns (move it or delete it). Only with `diskMaxBytes`, and only for a file
+ * over the in-memory `maxBytes`.
+ */
+export type DownloadedToDisk = { mimeType: string; path: string; size: number };
+
+/** Options for {@link SharePointClient.downloadFile}. */
+export interface DownloadOptions {
+  /**
+   * Keep a file larger than `maxBytes` (but no larger than this) on disk and
+   * return its path instead of refusing it — so a big file is fetched ONCE and
+   * never thrown away. Local installs only: the path is on this machine.
+   */
+  diskMaxBytes?: number;
+}
+
+/** How long streaming a large file to disk may take before it is abandoned. */
+const STREAM_TIMEOUT_MS = 15 * 60_000;
 
 /**
  * Whether a browser-download failure is specifically the `download` capability
@@ -125,6 +151,21 @@ function pageInPlaceOfFile(data: Buffer, mime: string | undefined, objectUrl: st
   }
   return wantsPage ? null : 'other-page';
 }
+
+/** The first `n` bytes of a file, for sniffing a page saved in place of a large file. */
+async function readHead(path: string, n: number): Promise<Buffer> {
+  const fh = await open(path, 'r');
+  try {
+    const buf = Buffer.alloc(n);
+    const { bytesRead } = await fh.read(buf, 0, n, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Env var raising the cap on a shared file saved to disk (bytes). */
+export const MAX_DOWNLOAD_ENV = 'TEAMS_MAX_DOWNLOAD_BYTES';
 
 /** Run one fetch, turning "never got a response" into an error naming the host and cause. */
 async function reachable<T>(url: string, run: () => Promise<T>): Promise<T> {
@@ -253,13 +294,19 @@ export class SharePointClient {
    * BEFORE it is used. Anything else would hand the browser's cookies or the
    * SharePoint bearer to whoever wrote the message.
    */
-  async downloadFile(objectUrl: string, maxBytes: number): Promise<{ mimeType: string; data: Buffer; size: number }> {
+  async downloadFile(objectUrl: string, maxBytes: number): Promise<Downloaded>;
+  async downloadFile(objectUrl: string, maxBytes: number, opts: DownloadOptions): Promise<Downloaded | DownloadedToDisk>;
+  async downloadFile(
+    objectUrl: string,
+    maxBytes: number,
+    opts: DownloadOptions = {},
+  ): Promise<Downloaded | DownloadedToDisk> {
     this.#requireConfigured();
 
     // An oversize file thrown here propagates (the attachment tool degrades to
     // metadata + link) rather than falling through to the bearer path, which
     // would otherwise capture a token only to re-derive the same limit.
-    const viaBrowser = await this.#downloadViaBrowser(objectUrl, maxBytes);
+    const viaBrowser = await this.#downloadViaBrowser(objectUrl, maxBytes, opts);
     if (viaBrowser !== null && viaBrowser !== GRANT_NEEDED) return viaBrowser;
 
     // The browser path was unavailable. If it was specifically a MISSING grant
@@ -268,7 +315,7 @@ export class SharePointClient {
     // it fails too, tell the user the one thing that fixes everything: approve
     // the grant. Otherwise (hosted, Safari) the bearer path is simply the way.
     try {
-      return await this.#downloadViaBearer(objectUrl, maxBytes);
+      return await this.#downloadViaBearer(objectUrl, maxBytes, opts);
     } catch (err) {
       throw viaBrowser === GRANT_NEEDED ? this.#withGrantHint(err) : err;
     }
@@ -281,9 +328,17 @@ export class SharePointClient {
    * URL) — either sentinel sends the caller to the bearer path. Throws only for
    * an oversize file: a terminal, actionable outcome.
    */
-  async #downloadViaBrowser(objectUrl: string, maxBytes: number): Promise<Downloaded | typeof GRANT_NEEDED | null> {
-    const first = await this.#browserAttempt(objectUrl, maxBytes);
-    return first === SIGN_IN ? this.#afterSignInPage(objectUrl, maxBytes) : first;
+  async #downloadViaBrowser(
+    objectUrl: string,
+    maxBytes: number,
+    opts: DownloadOptions,
+  ): Promise<Downloaded | DownloadedToDisk | typeof GRANT_NEEDED | null> {
+    // Hosted: the browser would save the file on the USER's machine, which this
+    // server can never read — a full download wasted on every call before the
+    // bearer fallback. Go straight to the bearer path, which checks the size first.
+    if (isHostedEnv(this.#env)) return null;
+    const first = await this.#browserAttempt(objectUrl, maxBytes, opts);
+    return first === SIGN_IN ? this.#afterSignInPage(objectUrl, maxBytes, opts) : first;
   }
 
   /**
@@ -299,12 +354,16 @@ export class SharePointClient {
    * downloads on the host wait for that tab and then try once more, and later
    * ones never open another.
    */
-  async #afterSignInPage(objectUrl: string, maxBytes: number): Promise<Downloaded | null> {
+  async #afterSignInPage(
+    objectUrl: string,
+    maxBytes: number,
+    opts: DownloadOptions,
+  ): Promise<Downloaded | DownloadedToDisk | null> {
     const host = hostOf(objectUrl);
     const pending = this.#signIns.get(host);
     if (pending !== undefined) {
       if (!(await pending)) return null;
-      const again = await this.#browserAttempt(objectUrl, maxBytes);
+      const again = await this.#browserAttempt(objectUrl, maxBytes, opts);
       return again === SIGN_IN || again === GRANT_NEEDED ? null : again;
     }
     if (this.#openInBrowser === null) return null;
@@ -317,9 +376,9 @@ export class SharePointClient {
       const tries = Math.max(1, Math.ceil(this.#signInTimeoutMs / this.#signInPollMs));
       for (let i = 0; i < tries; i++) {
         await this.#sleep(this.#signInPollMs);
-        let r: Downloaded | typeof SIGN_IN | typeof GRANT_NEEDED | null;
+        let r: Downloaded | DownloadedToDisk | typeof SIGN_IN | typeof GRANT_NEEDED | null;
         try {
-          r = await this.#browserAttempt(objectUrl, maxBytes);
+          r = await this.#browserAttempt(objectUrl, maxBytes, opts);
         } catch (err) {
           // Access denied or oversize: either way the browser got past sign-in.
           signedIn = true;
@@ -346,7 +405,8 @@ export class SharePointClient {
   async #browserAttempt(
     objectUrl: string,
     maxBytes: number,
-  ): Promise<Downloaded | typeof SIGN_IN | typeof GRANT_NEEDED | null> {
+    opts: DownloadOptions = {},
+  ): Promise<Downloaded | DownloadedToDisk | typeof SIGN_IN | typeof GRANT_NEEDED | null> {
     let meta: BrowserDownloadResult | null;
     try {
       meta = await this.#browserDownload(objectUrl);
@@ -357,11 +417,20 @@ export class SharePointClient {
     }
     if (meta === null) return null;
 
-    // The browser reports the size before we read: refuse an oversize file
-    // without reading it, same as the bearer path's `size` check.
-    if (typeof meta.bytes === 'number' && meta.bytes > maxBytes) {
+    // The hard cap: `diskMaxBytes` when a large file may be kept on disk, else
+    // the in-memory cap. The browser reports the size before we read: refuse
+    // an oversize file without reading it, same as the bearer path's check.
+    const limit = Math.max(maxBytes, opts.diskMaxBytes ?? 0);
+    if (typeof meta.bytes === 'number' && meta.bytes > limit) {
       await this.#removeTemp(meta.path);
-      throw this.#tooLargeError(meta.bytes, maxBytes);
+      throw this.#tooLargeError(meta.bytes, limit);
+    }
+
+    // Over the in-memory cap but allowed on disk: hand back the browser's own
+    // saved file — never read whole, never deleted, never fetched again.
+    if (opts.diskMaxBytes !== undefined) {
+      const kept = await this.#keepOnDisk(meta, maxBytes, limit, objectUrl);
+      if (kept !== undefined) return kept;
     }
 
     let data: Buffer;
@@ -403,6 +472,48 @@ export class SharePointClient {
     return { mimeType, data, size: data.length };
   }
 
+  /**
+   * The disk route of a browser download: when the saved file (its real size,
+   * read off the disk — the browser may report 0) is over `maxBytes`, sniff its
+   * head for a page saved in place of the file, and otherwise return it as is.
+   * `undefined` when it fits in memory (the caller reads it as before).
+   */
+  async #keepOnDisk(
+    meta: BrowserDownloadResult,
+    maxBytes: number,
+    limit: number,
+    objectUrl: string,
+  ): Promise<DownloadedToDisk | typeof SIGN_IN | null | undefined> {
+    let size: number;
+    try {
+      size = (await stat(meta.path)).size;
+    } catch {
+      // Not on this machine (hosted) or gone: the caller's read falls back.
+      return undefined;
+    }
+    if (size <= maxBytes) return undefined;
+    if (size > limit) {
+      await this.#removeTemp(meta.path);
+      throw this.#tooLargeError(size, limit);
+    }
+    const head = await readHead(meta.path, 64 * 1024);
+    const page = pageInPlaceOfFile(head, meta.mime, objectUrl);
+    if (page !== null) {
+      await this.#removeTemp(meta.path);
+      if (page === 'access-denied') {
+        throw new McpToolError(`Your account cannot open this file on ${hostOf(objectUrl)}.`, {
+          kind: 'http',
+          status: 403,
+          hint: 'Open its link to request access from whoever shared it, then retry.',
+        });
+      }
+      return page === 'sign-in' ? SIGN_IN : null;
+    }
+    const mimeType =
+      typeof meta.mime === 'string' && meta.mime !== '' ? meta.mime.split(';')[0].trim() : 'application/octet-stream';
+    return { mimeType, path: meta.path, size };
+  }
+
   /** Delete a browser-downloaded temp file, best-effort (it was ours to clean up). */
   async #removeTemp(path: string): Promise<void> {
     await rm(path, { force: true }).catch(() => {});
@@ -433,8 +544,10 @@ export class SharePointClient {
   #tooLargeError(size: number, maxBytes: number): McpToolError {
     const mb = (n: number) => `${Math.round(n / (1024 * 1024))} MB`;
     return new McpToolError(`The file is ${mb(size)}, larger than the ${mb(maxBytes)} download limit.`, {
-      kind: 'http',
-      hint: `This file is ${mb(size)}; open it with its link rather than downloading it here.`,
+      kind: 'too_large',
+      hint:
+        `This file is ${mb(size)}. On a local install, pass save: true with a larger max_bytes ` +
+        `(or set ${MAX_DOWNLOAD_ENV}) to save it to disk, or open it with its link.`,
     });
   }
 
@@ -446,7 +559,8 @@ export class SharePointClient {
   async #downloadViaBearer(
     objectUrl: string,
     maxBytes: number,
-  ): Promise<{ mimeType: string; data: Buffer; size: number }> {
+    opts: DownloadOptions = {},
+  ): Promise<Downloaded | DownloadedToDisk> {
     let target: URL;
     try {
       target = new URL(objectUrl);
@@ -484,8 +598,9 @@ export class SharePointClient {
     // so a file past the cap degrades to metadata + link (the attachment tool
     // surfaces this hint) instead of fetching to the byte limit and tripping a
     // less actionable read error.
-    if (typeof meta.size === 'number' && meta.size > maxBytes) {
-      throw this.#tooLargeError(meta.size, maxBytes);
+    const limit = Math.max(maxBytes, opts.diskMaxBytes ?? 0);
+    if (typeof meta.size === 'number' && meta.size > limit) {
+      throw this.#tooLargeError(meta.size, limit);
     }
 
     const downloadUrl = meta['@content.downloadUrl'];
@@ -496,6 +611,10 @@ export class SharePointClient {
       });
     }
 
+    // Over the in-memory cap but allowed on disk: stream it to a temp file.
+    if (opts.diskMaxBytes !== undefined && typeof meta.size === 'number' && meta.size > maxBytes) {
+      return this.#streamToDisk(downloadUrl, limit);
+    }
     return this.#fetchContent(downloadUrl, maxBytes);
 
     // fallback: sharepointIds route — the proven shares route above has not 404'd
@@ -678,6 +797,66 @@ export class SharePointClient {
     const mimeType = (r.headers.get('content-type') ?? 'application/octet-stream').split(';')[0].trim();
     const data = Buffer.from(r.body);
     return { mimeType, data, size: data.length };
+  }
+
+  /**
+   * How the Teams web client itself downloads a shared file (captured from its
+   * Download menu item, 2026-12-04): a hidden-iframe form POST to
+   * `<site>/_layouts/15/download.aspx?UniqueId=<item guid>&Translate=false&ApiVersion=2.0`
+   * whose only field is `access_token` — the same SharePoint bearer this client
+   * captures — and the browser streams the response into its download manager.
+   * The bearer path here is the equivalent (driveItem → pre-signed
+   * `@content.downloadUrl`), with the size known BEFORE any byte is fetched;
+   * what this adds, as Teams does, is streaming a large file to disk rather
+   * than holding it in memory.
+   *
+   * Stream the pre-signed download link (no Authorization header, as
+   * {@link #fetchContent}) straight to a fresh temp file, never holding the
+   * file in memory, aborting past `limit` bytes. The caller owns the file.
+   */
+  async #streamToDisk(downloadUrl: string, limit: number): Promise<DownloadedToDisk> {
+    let target: URL;
+    try {
+      target = new URL(downloadUrl);
+    } catch {
+      throw new McpToolError('SharePoint returned a download link that is not a URL.', { kind: 'http' });
+    }
+    if (target.protocol !== 'https:') {
+      throw new McpToolError(`Refusing to fetch a download link over ${target.protocol}.`, {
+        kind: 'http',
+        hint: 'SharePoint download links are expected to be https.',
+      });
+    }
+    const r = await reachable(target.toString(), () =>
+      this.#fetchImpl(target.toString(), {
+        method: 'GET',
+        headers: { accept: '*/*' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(STREAM_TIMEOUT_MS),
+      }),
+    );
+    this.#checkStatus(r.status);
+    if (r.body === null) {
+      throw new McpToolError('SharePoint returned an empty download.', { kind: 'http' });
+    }
+    const mimeType = (r.headers.get('content-type') ?? 'application/octet-stream').split(';')[0].trim();
+    const dir = await mkdtemp(join(tmpdir(), 'teams-mcp-dl-'));
+    const path = join(dir, 'download.bin');
+    let size = 0;
+    const cap = new Transform({
+      transform: (chunk: Buffer, _enc, done) => {
+        size += chunk.length;
+        if (size > limit) done(this.#tooLargeError(size, limit));
+        else done(null, chunk);
+      },
+    });
+    try {
+      await pipeline(Readable.fromWeb(r.body as import('node:stream/web').ReadableStream), cap, createWriteStream(path, { flags: 'wx', mode: 0o600 }));
+    } catch (err) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+      throw describeTransportFailure(err, target.toString(), 'SharePoint') ?? err;
+    }
+    return { mimeType, path, size };
   }
 
   #parseJson<T>(status: number, body: string): T {

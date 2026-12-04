@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTestHarness, parseToolResult } from '@chrischall/mcp-utils/test';
@@ -23,6 +23,10 @@ const FILE_URL = 'https://example.sharepoint.com/sites/demo/Shared%20Documents/E
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 /** 25 MiB — must match MAX_FILE_BYTES in the tool. */
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
+/** 1 GiB — must match DEFAULT_MAX_DOWNLOAD_BYTES in the tool. */
+const DEFAULT_MAX_DOWNLOAD_BYTES = 1024 ** 3;
+/** 100 MiB — must match DEFAULT_HOSTED_MAX_DOWNLOAD_BYTES in the tool. */
+const DEFAULT_HOSTED_MAX_DOWNLOAD_BYTES = 100 * 1024 ** 2;
 
 const FILES = JSON.stringify([
   {
@@ -200,7 +204,7 @@ describe('teams_get_attachment', () => {
     // A successful download carries content_available:true (the degrade path is false).
     expect(caption.content_available).toBe(true);
     expect(JSON.stringify(caption)).toContain(FILE_NAME);
-    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES);
+    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES, { diskMaxBytes: DEFAULT_MAX_DOWNLOAD_BYTES });
   });
 
   it('downloads a shared file that is an image as MCP image content', async () => {
@@ -530,7 +534,7 @@ describe('teams_get_attachment finds a file by a looser name', () => {
     const downloadFile = ok();
     const result = await call(chatsvcWith(), { conversation: GROUP, message_id: String(TARGET), ref }, fakeSharepoint(downloadFile));
     expect(result.isError).toBeFalsy();
-    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES);
+    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES, { diskMaxBytes: DEFAULT_MAX_DOWNLOAD_BYTES });
   });
 
   it('matches an inline image ref ignoring case', async () => {
@@ -546,7 +550,7 @@ describe('teams_get_attachment finds a file by a looser name', () => {
     const downloadFile = ok();
     const result = await call(chatsvcWith(msgs), { conversation: GROUP, message_id: String(TARGET), ref: 'v1.2 Notes' }, fakeSharepoint(downloadFile));
     expect(result.isError).toBeFalsy();
-    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES);
+    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES, { diskMaxBytes: DEFAULT_MAX_DOWNLOAD_BYTES });
   });
 
   // macOS screenshot names carry U+202F (narrow no-break space) before AM/PM;
@@ -565,7 +569,7 @@ describe('teams_get_attachment finds a file by a looser name', () => {
     const downloadFile = ok();
     const result = await call(chatsvcWith(msgs), { conversation: GROUP, message_id: String(TARGET), ref }, fakeSharepoint(downloadFile));
     expect(result.isError).toBeFalsy();
-    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES);
+    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES, { diskMaxBytes: DEFAULT_MAX_DOWNLOAD_BYTES });
   });
 
   it('refuses a whitespace-loose ref that matches more than one file', async () => {
@@ -596,7 +600,7 @@ describe('teams_get_attachment finds a file by a looser name', () => {
     const msgs = [{ ...withAttachments(TARGET), properties: { files } }];
     const downloadFile = ok();
     await call(chatsvcWith(msgs), { conversation: GROUP, message_id: String(TARGET), ref: 'report' }, fakeSharepoint(downloadFile));
-    expect(downloadFile).toHaveBeenCalledWith(`${FILE_URL}-bare`, MAX_FILE_BYTES);
+    expect(downloadFile).toHaveBeenCalledWith(`${FILE_URL}-bare`, MAX_FILE_BYTES, { diskMaxBytes: DEFAULT_MAX_DOWNLOAD_BYTES });
   });
 
   it('refuses a name that matches more than one file, listing them', async () => {
@@ -685,5 +689,105 @@ describe('teams_get_attachment with save', () => {
     expect(data.downloadUrl).toMatch(new RegExp(`^${BLOB_BASE}/attachments/`));
     expect(puts).toHaveLength(1);
     expect(readdirSync(outDir)).toHaveLength(0);
+  });
+});
+
+/**
+ * A shared file over the 25 MiB read cap (51 MB xlsx, 2026-12-04): fetched
+ * ONCE, kept on disk and handed over — never fetched, refused and discarded.
+ */
+describe('teams_get_attachment hands a large shared file over on disk', () => {
+  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const fileArgs = { conversation: GROUP, message_id: String(TARGET), ref: FILE_NAME };
+  let tmp: string;
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'teams-bigfile-src-'));
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  /** The caption: the envelope nests it under data only when a key (note) collides. */
+  function captionOf(result: unknown): Record<string, unknown> {
+    const parsed = parseToolResult(result as never) as Record<string, unknown>;
+    return (parsed.data as Record<string, unknown> | undefined) ?? parsed;
+  }
+
+  /** A downloadFile that hands back a temp file on disk, as the client does for a large file. */
+  function onDisk(bytes: Buffer) {
+    const path = join(tmp, 'download.bin');
+    writeFileSync(path, bytes);
+    return vi.fn().mockResolvedValue({ mimeType: XLSX_MIME, path, size: bytes.length });
+  }
+
+  it('save: true moves the downloaded file into the download folder and returns its path, in one fetch', async () => {
+    const bytes = Buffer.from('pretend-51-MB-workbook');
+    const downloadFile = onDisk(bytes);
+    const result = await call(chatsvcWith(), { ...fileArgs, save: true, convert: 'none' }, fakeSharepoint(downloadFile));
+
+    expect(result.isError).toBeFalsy();
+    const data = captionOf(result);
+    expect(data).toMatchObject({ via: 'disk', content_available: true, bytes: bytes.length, mimeType: XLSX_MIME });
+    expect(String(data.path).startsWith(outDir)).toBe(true);
+    expect(String(data.path)).toMatch(/Example plan\.docx$/);
+    expect(readFileSync(String(data.path))).toEqual(bytes);
+    expect(existsSync(join(tmp, 'download.bin'))).toBe(false);
+    expect(downloadFile).toHaveBeenCalledTimes(1);
+    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES, { diskMaxBytes: DEFAULT_MAX_DOWNLOAD_BYTES });
+  });
+
+  it('never overwrites a file already in the download folder', async () => {
+    writeFileSync(join(outDir, 'Example plan.docx'), 'older');
+    const result = await call(chatsvcWith(), { ...fileArgs, save: true }, fakeSharepoint(onDisk(Buffer.from('new'))));
+    const data = captionOf(result);
+    expect(data.path).not.toBe(join(outDir, 'Example plan.docx'));
+    expect(readFileSync(join(outDir, 'Example plan.docx'), 'utf8')).toBe('older');
+    expect(readFileSync(String(data.path), 'utf8')).toBe('new');
+  });
+
+  it('without save, a file over the read cap is saved rather than refused, saying conversion was skipped', async () => {
+    const result = await call(chatsvcWith(), fileArgs, fakeSharepoint(onDisk(Buffer.from('big'))));
+    expect(result.isError).toBeFalsy();
+    const data = captionOf(result);
+    expect(data).toMatchObject({ via: 'disk', content_available: true });
+    expect(String(data.note)).toMatch(/25 MB/);
+  });
+
+  it('max_bytes raises the on-disk cap', async () => {
+    const downloadFile = onDisk(Buffer.from('x'));
+    await call(chatsvcWith(), { ...fileArgs, save: true, max_bytes: 3 * 1024 ** 3 }, fakeSharepoint(downloadFile));
+    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES, { diskMaxBytes: 3 * 1024 ** 3 });
+  });
+
+  it('TEAMS_MAX_DOWNLOAD_BYTES sets the default on-disk cap', async () => {
+    vi.stubEnv('TEAMS_MAX_DOWNLOAD_BYTES', '123456789');
+    const downloadFile = onDisk(Buffer.from('x'));
+    await call(chatsvcWith(), { ...fileArgs, save: true }, fakeSharepoint(downloadFile));
+    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES, { diskMaxBytes: 123456789 });
+  });
+
+  it('a file refused for its size is a clear error naming the size and limit, not content_available: false', async () => {
+    const downloadFile = vi.fn().mockRejectedValue(
+      new McpToolError('The file is 2048 MB, larger than the 1024 MB download limit.', { kind: 'too_large', hint: 'raise max_bytes' }),
+    );
+    const result = await call(chatsvcWith(), { ...fileArgs, save: true }, fakeSharepoint(downloadFile));
+    expect(result.isError).toBe(true);
+    expect(errorText(result)).toMatch(/2048 MB.*1024 MB/);
+    expect(errorText(result)).not.toMatch(/content_available/);
+  });
+
+  it('on a hosted install, streams a large file to the host and hands it over as a download link', async () => {
+    const puts = stubBlobStore();
+    vi.stubEnv('MCP_DATA_DIR', '/data');
+    const bytes = Buffer.from('pretend-51-MB-workbook');
+    const downloadFile = onDisk(bytes);
+    const result = await call(chatsvcWith(), { ...fileArgs, save: true }, fakeSharepoint(downloadFile));
+
+    expect(result.isError).toBeFalsy();
+    const data = captionOf(result);
+    expect(data).toMatchObject({ via: 'link', content_available: true, bytes: bytes.length });
+    expect(String(data.downloadUrl)).toMatch(new RegExp(`^${BLOB_BASE}/attachments/`));
+    expect(puts).toHaveLength(1);
+    expect(puts[0].bytes).toBe(bytes.length);
+    expect(existsSync(join(tmp, 'download.bin'))).toBe(false);
+    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES, { diskMaxBytes: DEFAULT_HOSTED_MAX_DOWNLOAD_BYTES });
   });
 });

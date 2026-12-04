@@ -568,3 +568,129 @@ describe('SharePointClient configuration', () => {
     expect(new SharePointClient({ env: env({ TEAMS_DISABLE_FETCHPROXY: '1' }) }).isConfigured()).toBe(false);
   });
 });
+
+/**
+ * A file over the read-into-memory cap is no longer fetched and thrown away
+ * (51 MB xlsx, 2026-12-04: the browser saved it, the size check refused it,
+ * the temp file was deleted — on every call). With `diskMaxBytes` the client
+ * hands it back as a file on disk instead, in ONE fetch.
+ */
+describe('SharePointClient keeps a large file on disk (diskMaxBytes)', () => {
+  let dir: string;
+  const made: string[] = [];
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    for (const p of made.splice(0)) rmSync(p, { force: true });
+  });
+
+  function savedFile(bytes: number[], mime?: string): { path: string; bytes: number; mime?: string } {
+    dir = mkdtempSync(join(tmpdir(), 'teams-sp-big-'));
+    const path = join(dir, 'download.bin');
+    writeFileSync(path, Buffer.from(bytes));
+    return { path, bytes: bytes.length, ...(mime !== undefined ? { mime } : {}) };
+  }
+
+  function c(
+    browserDownload: (u: string) => Promise<{ path: string; bytes: number; mime?: string } | null>,
+    fetchImpl: FetchMock = vi.fn(async () => bytesResponse([0])),
+  ) {
+    return new SharePointClient({
+      env: env(),
+      captureToken: async () => jwt(),
+      knownHosts: () => [],
+      browserDownload,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+  }
+
+  it('browser path: returns the saved file itself, unread and undeleted, when over maxBytes but within diskMaxBytes', async () => {
+    const saved = savedFile([1, 2, 3, 4, 5], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    const browserDownload = vi.fn(async () => saved);
+    const fetchImpl = vi.fn(async () => bytesResponse([0]));
+    const out = await c(browserDownload, fetchImpl).downloadFile(OBJECT_URL, 3, { diskMaxBytes: 10 });
+
+    expect(out).toEqual({
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      path: saved.path,
+      size: 5,
+    });
+    expect('data' in out).toBe(false);
+    expect(existsSync(saved.path)).toBe(true);
+    expect(browserDownload).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('browser path: still returns bytes in memory when the file fits maxBytes', async () => {
+    const saved = savedFile([1, 2]);
+    const out = await c(async () => saved).downloadFile(OBJECT_URL, 3, { diskMaxBytes: 10 });
+    expect(out).toMatchObject({ data: Buffer.from([1, 2]), size: 2 });
+    expect(existsSync(saved.path)).toBe(false);
+  });
+
+  it('browser path: refuses past diskMaxBytes with a too_large error naming both sizes', async () => {
+    const saved = savedFile([1, 2, 3]);
+    const over = { ...saved, bytes: 60 * 1024 * 1024 };
+    const err = await c(async () => over)
+      .downloadFile(OBJECT_URL, 25 * 1024 * 1024, { diskMaxBytes: 50 * 1024 * 1024 })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(McpToolError);
+    expect((err as McpToolError).kind).toBe('too_large');
+    expect((err as McpToolError).message).toMatch(/60 MB.*50 MB/);
+    expect(existsSync(saved.path)).toBe(false);
+  });
+
+  it('browser path: a sign-in page saved in place of a large file is still recognised (head sniffed from disk)', async () => {
+    const page = Array.from(Buffer.from('<html><body><form action="/_forms/default.aspx"></form></body></html>'));
+    const saved = savedFile(page, 'text/html');
+    // Over maxBytes so it would be kept on disk — but it is a page, not the file.
+    const fetchImpl = twoStep(driveItem(DOWNLOAD_URL, { size: 2 }), bytesResponse([7, 7]));
+    const out = await c(async () => saved, fetchImpl).downloadFile(OBJECT_URL, 4, { diskMaxBytes: 1000 });
+    expect(out).toMatchObject({ data: Buffer.from([7, 7]) });
+  });
+
+  it('bearer path: streams a file over maxBytes straight to a temp file, in one content fetch', async () => {
+    const payload = Array.from({ length: 64 }, (_, i) => i);
+    const fetchImpl = twoStep(driveItem(DOWNLOAD_URL, { size: payload.length }), bytesResponse(payload, 'application/zip'));
+    const out = await c(async () => null, fetchImpl).downloadFile(OBJECT_URL, 10, { diskMaxBytes: 1000 });
+
+    expect(out).toMatchObject({ mimeType: 'application/zip', size: 64 });
+    const path = (out as { path: string }).path;
+    made.push(path);
+    const { readFileSync } = await import('node:fs');
+    expect(readFileSync(path)).toEqual(Buffer.from(payload));
+    const contentFetches = fetchImpl.mock.calls.filter(([u]) => !String(u).includes('/_api/v2.1/shares/'));
+    expect(contentFetches).toHaveLength(1);
+  });
+
+  it('bearer path: refuses before fetching content when the driveItem size is past diskMaxBytes', async () => {
+    const fetchImpl = twoStep(driveItem(DOWNLOAD_URL, { size: 5000 }), bytesResponse([1]));
+    const err = await c(async () => null, fetchImpl)
+      .downloadFile(OBJECT_URL, 10, { diskMaxBytes: 1000 })
+      .catch((e: unknown) => e);
+    expect((err as McpToolError).kind).toBe('too_large');
+    const contentFetches = fetchImpl.mock.calls.filter(([u]) => !String(u).includes('/_api/v2.1/shares/'));
+    expect(contentFetches).toHaveLength(0);
+  });
+});
+
+/**
+ * On a hosted install the browser saves the file on the USER's machine, which
+ * the server can never read — so the browser path only ever cost one wasted
+ * full download per call before falling back. Hosted goes straight to bearer.
+ */
+describe('SharePointClient on a hosted install', () => {
+  it('never asks the browser to download (its saved file is unreachable from the host)', async () => {
+    const browserDownload = vi.fn(async () => ({ path: '/nowhere/download.bin', bytes: 3 }));
+    const fetchImpl = twoStep(driveItem(), bytesResponse([1, 2, 3]));
+    const c = new SharePointClient({
+      env: env({ MCP_DATA_DIR: '/data' }),
+      captureToken: async () => jwt(),
+      knownHosts: () => [],
+      browserDownload,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const out = await c.downloadFile(OBJECT_URL, 25 * 1024 * 1024);
+    expect(out).toMatchObject({ data: Buffer.from([1, 2, 3]) });
+    expect(browserDownload).not.toHaveBeenCalled();
+  });
+});
