@@ -194,9 +194,10 @@ export function registerAttachmentTools(
           .positive()
           .optional()
           .describe(
-            'Largest shared file to download, in bytes, on a local install (default 1 GiB, or ' +
+            'Largest shared file to download, in bytes (default 1 GiB on a local install, 100 MiB hosted, or ' +
               `${MAX_DOWNLOAD_ENV}). A file over 25 MiB is never read into this result: it is saved to the download ` +
-              'folder and its path returned. Hosted installs default to 100 MiB and return a download link.',
+              'folder (local) or returned as a download link (hosted). A value under 25 MiB lowers the limit for ' +
+              'every file, read or saved.',
           ),
       },
     },
@@ -275,11 +276,13 @@ async function downloadSharedFile(
   // download link from the blob store when hosted.
   let fetched: Downloaded | DownloadedToDisk;
   try {
-    fetched = await sharepoint.downloadFile(file.url, MAX_FILE_BYTES, { diskMaxBytes: diskCap(maxBytes) });
+    // A max_bytes under the read cap lowers both limits; it is never raised.
+    const cap = diskCap(maxBytes);
+    fetched = await sharepoint.downloadFile(file.url, Math.min(MAX_FILE_BYTES, cap), { diskMaxBytes: cap });
   } catch (err) {
     // Refused for its size: a real, actionable error naming the size and the
     // limit — not a degrade that reads as "could not fetch".
-    if (errorKindOf(err) === 'too_large') throw err;
+    if (errorKindOf(err) === 'too_large') throw tooLargeFailure(err, file);
     // Graceful degrade: a file that could not be fetched comes back as metadata
     // and its link, never as a tool failure (see the docblock).
     return untrustedResult({ ...file, content_available: false, hint: degradeHint(err, hostOf(file.url)) });
@@ -405,6 +408,20 @@ async function convertedResult(
     ...(await messageFields(message, ids, naming)),
   });
   return { content: [...header.content, ...blocks, ...caption.content] };
+}
+
+/**
+ * The client's too-large error, with this tool's own way past it: the client's
+ * hint is generic because teams_export_messages shows it too.
+ */
+function tooLargeFailure(err: unknown, file: FileAttachment): McpToolError {
+  const message = err instanceof Error ? err.message : String(err);
+  const link = file.openUrl !== undefined ? ` or open it in SharePoint: ${file.openUrl}` : ' or open it with its link';
+  return new McpToolError(message, {
+    kind: 'too_large',
+    hint: `Retry with a larger max_bytes (or set ${MAX_DOWNLOAD_ENV})${link}.`,
+    cause: err,
+  });
 }
 
 /** The on-disk cap: `max_bytes`, else `TEAMS_MAX_DOWNLOAD_BYTES`, else {@link DEFAULT_MAX_DOWNLOAD_BYTES}. */

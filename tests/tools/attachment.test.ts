@@ -757,6 +757,22 @@ describe('teams_get_attachment hands a large shared file over on disk', () => {
     expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES, { diskMaxBytes: 3 * 1024 ** 3 });
   });
 
+  it('max_bytes below 25 MiB is honoured, not silently raised to the read cap (#166)', async () => {
+    const downloadFile = onDisk(Buffer.from('x'));
+    await call(chatsvcWith(), { ...fileArgs, save: true, max_bytes: 1000 }, fakeSharepoint(downloadFile));
+    expect(downloadFile).toHaveBeenCalledWith(FILE_URL, 1000, { diskMaxBytes: 1000 });
+  });
+
+  it('a too_large refusal tells the caller about max_bytes and the env var (#166)', async () => {
+    const downloadFile = vi.fn().mockRejectedValue(
+      new McpToolError('The file is 2048 MB, larger than the 1024 MB download limit.', { kind: 'too_large', hint: 'Open it with its link.' }),
+    );
+    const result = await call(chatsvcWith(), { ...fileArgs, save: true }, fakeSharepoint(downloadFile));
+    expect(result.isError).toBe(true);
+    expect(errorText(result)).toMatch(/max_bytes/);
+    expect(errorText(result)).toMatch(/TEAMS_MAX_DOWNLOAD_BYTES/);
+  });
+
   it('TEAMS_MAX_DOWNLOAD_BYTES sets the default on-disk cap', async () => {
     vi.stubEnv('TEAMS_MAX_DOWNLOAD_BYTES', '123456789');
     const downloadFile = onDisk(Buffer.from('x'));

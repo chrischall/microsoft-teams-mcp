@@ -694,3 +694,13 @@ describe('SharePointClient on a hosted install', () => {
     expect(browserDownload).not.toHaveBeenCalled();
   });
 });
+
+/** Auto-review #166: the client's too-large hint is shown by teams_export_messages too, which has no max_bytes. */
+describe('SharePointClient too-large hint', () => {
+  it('names no teams_get_attachment-only argument (export shows it too)', async () => {
+    const fetchImpl = twoStep(driveItem(DOWNLOAD_URL, { size: 5000 }), bytesResponse([1]));
+    const err = (await client(fetchImpl).downloadFile(OBJECT_URL, 10).catch((e: unknown) => e)) as McpToolError;
+    expect(err.kind).toBe('too_large');
+    expect(err.hint ?? '').not.toMatch(/max_bytes|save: true|TEAMS_MAX_DOWNLOAD_BYTES/);
+  });
+});
