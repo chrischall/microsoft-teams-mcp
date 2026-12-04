@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.2](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.15.1...v0.15.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **attachments:** honour a small max_bytes and keep export's too-large hint accurate ([#168](https://github.com/chrischall/microsoft-teams-mcp/issues/168)) ([f3fb5be](https://github.com/chrischall/microsoft-teams-mcp/commit/f3fb5be3b86c505d47c81fda446555f9a6af2b50))
+* **attachments:** save a large shared file instead of fetching and discarding it ([#163](https://github.com/chrischall/microsoft-teams-mcp/issues/163)) ([4fdac76](https://github.com/chrischall/microsoft-teams-mcp/commit/4fdac7642c5c60bd21962ab7eebc130ea3927d76))
+* **participants:** read chat members for titled group chats ([#164](https://github.com/chrischall/microsoft-teams-mcp/issues/164)) ([ad94142](https://github.com/chrischall/microsoft-teams-mcp/commit/ad94142720e0c7e77bca8ec22e8ca82e35f93389))
+
 ## [0.15.1](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.15.0...v0.15.1) (2026-12-02)
 
 
