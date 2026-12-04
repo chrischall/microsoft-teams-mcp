@@ -200,6 +200,7 @@ describe('manifest tool roster', () => {
       'teams_edit_message',
       'teams_export_messages',
       'teams_get_attachment',
+      'teams_get_chat_members',
       'teams_get_meeting_recap',
       'teams_get_profile',
       'teams_get_transcript',

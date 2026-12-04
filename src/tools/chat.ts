@@ -27,6 +27,7 @@ import {
   unreadOnlyArg,
 } from './listing.js';
 import { workMeta } from './hints.js';
+import { LISTING_MEMBER_READS, PARTICIPANTS_DESCRIPTION, withListingParticipants } from './members.js';
 
 /** Up to 10 pages of 200 come back; this bounds one result, not the listing. */
 const MAX_CHATS = 500;
@@ -77,6 +78,15 @@ const searchMessagesArg = z
       'with since / until or unread_only. Default false.',
   );
 
+const participantsArg = z
+  .boolean()
+  .optional()
+  .describe(
+    `Read the member lists of the group and meeting chats returned (default true; at most ${LISTING_MEMBER_READS} ` +
+      'per call, cached until a chat has a new message). false skips those reads for a faster listing: each such ' +
+      'row then says participants_available: false.',
+  );
+
 /** Orders `rows` in place for `sort`; titles must already be final for "title". */
 function sortChats(rows: ListedRow[], sort: ChatSort, unreadOnly: boolean | undefined): void {
   rows.sort(byLastActivityDesc);
@@ -95,7 +105,9 @@ export function registerChatTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         'id, kind (oneOnOne / group / meeting, or self for the user\'s own 48:notes self-chat), ' +
         'title, unread hint, last-activity time (ISO 8601), and a last-message preview and sender. ' +
         GROUP_TITLE_DESCRIPTION +
-        ' query also matches those participant names, and the last-message preview. ' +
+        ' ' +
+        PARTICIPANTS_DESCRIPTION +
+        ' query also matches an untitled chat\'s participant names, and the last-message preview. ' +
         MATCH_REASON_DESCRIPTION +
         ' search_messages extends the match to each chat\'s recent messages. ' +
         FAVORITES_DESCRIPTION +
@@ -126,9 +138,10 @@ export function registerChatTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         until: activityBoundArg('until', 'at or before'),
         sort: sortArg,
         limit: limitArg(MAX_CHATS, 'chats', 'the head of the sort order kept'),
+        participants: participantsArg,
       },
     },
-    async ({ unread_only, since_days, older_unread, query, search_messages, since, until, sort = 'activity', limit }) => {
+    async ({ unread_only, since_days, older_unread, query, search_messages, since, until, sort = 'activity', limit, participants = true }) => {
       if (older_unread && !unread_only) {
         throw new McpToolError('older_unread lists what unread_only left out, so it needs unread_only.', {
           hint: 'Pass unread_only: true with older_unread, or drop older_unread.',
@@ -147,7 +160,7 @@ export function registerChatTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         });
       }
       try {
-        const { rows, retitle, errors: _untitledErrors, ...unreadInfo } = await listSummaries(chatsvc, {
+        const { rows, retitle, context, errors: _untitledErrors, ...unreadInfo } = await listSummaries(chatsvc, {
           kinds: ['group', 'meeting', 'oneOnOne', 'self'],
           unread_only,
           since_days,
@@ -165,7 +178,8 @@ export function registerChatTools(server: McpServer, { chatsvc }: Pick<TeamsDeps
         sortChats(ordered, sort, unread_only);
         const which = sort === 'title' || (sort === 'activity' && !unread_only) ? 'first' : 'most recent';
         const { rows: kept, truncated } = trimRows(ordered, limit, 'start', MAX_CHATS, which);
-        const { rows: chats, errors } = titledFirst ? { rows: kept, errors: titledFirst.errors } : await retitle(kept);
+        const { rows: titled, errors } = titledFirst ? { rows: kept, errors: titledFirst.errors } : await retitle(kept);
+        const chats = await withListingParticipants(chatsvc, context.raw, context.me, titled, { enabled: participants });
         return untrustedResult({ chats, ...unreadInfo, ...(errors ? { errors } : {}), ...(truncated ? { truncated } : {}) });
       } catch (err) {
         throw wrapApiError(err, 'list chats');

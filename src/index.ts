@@ -27,6 +27,7 @@ import { registerTranscriptTools } from './tools/transcript.js';
 import { registerRecapTools } from './tools/recap.js';
 import { registerUploadSlotTools } from './tools/upload-slots.js';
 import { registerProfileTools } from './tools/profile.js';
+import { registerChatMembersTools } from './tools/chat-members.js';
 import { SharePointUploader } from './file-upload.js';
 
 loadDotenvSafely();
@@ -70,6 +71,7 @@ await runMcp({
     registerReactTools,
     registerMarkReadTools,
     registerGroupChatTools,
+    registerChatMembersTools,
     registerActivityTools,
     registerSearchTools,
     registerExportTools,

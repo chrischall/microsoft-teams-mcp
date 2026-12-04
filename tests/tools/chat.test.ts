@@ -730,6 +730,7 @@ describe('teams_list_conversations', () => {
     expect(Object.keys((tool?.inputSchema as { properties?: object }).properties ?? {}).sort()).toEqual([
       'limit',
       'older_unread',
+      'participants',
       'query',
       'search_messages',
       'since',

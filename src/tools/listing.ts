@@ -6,7 +6,7 @@
  * is confirmed by reading past its horizon (`confirm.ts`).
  */
 import { z } from 'zod';
-import type { ChatServiceClient } from '../chatsvc.js';
+import type { ChatServiceClient, RawConversation } from '../chatsvc.js';
 import {
   confirmedSummary,
   confirmUnreadCandidates,
@@ -174,6 +174,8 @@ export interface Listing {
  */
 export type ListingWithRetitle = Listing & {
   retitle: (rows: ListedRow[]) => Promise<{ rows: ListedRow[]; errors?: Listing['errors'] }>;
+  /** The raw listing and the user's MRI it was read against — for a tool's own follow-up reads, never returned. */
+  context: { raw: readonly RawConversation[]; me: string };
 };
 
 /**
@@ -202,7 +204,12 @@ export async function listSummaries(chatsvc: ChatServiceClient, filter: ListFilt
     }
   }
   if (!filter.unread_only) {
-    return { rows, ...searched, retitle: async (kept) => ({ rows: await enrichTitles(chatsvc, raw, me, kept) }) };
+    return {
+      rows,
+      ...searched,
+      retitle: async (kept) => ({ rows: await enrichTitles(chatsvc, raw, me, kept) }),
+      context: { raw, me },
+    };
   }
 
   const outcome = await confirmUnreadCandidates(chatsvc, raw, me, rows, {
@@ -232,6 +239,7 @@ export async function listSummaries(chatsvc: ChatServiceClient, filter: ListFilt
   const olderTitled = await enrichTitles(chatsvc, raw, me, listedOlder.map((o) => o.summary));
   return {
     retitle,
+    context: { raw, me },
     rows: outcome.confirmed.map(({ summary, read }) => ({
       ...confirmedSummary(summary, true),
       unread_count: read.messages.length,

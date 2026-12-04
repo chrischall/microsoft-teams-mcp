@@ -337,8 +337,8 @@ Everything is optional — by default the token is captured from your browser.
   you, sorted by name>` plus `+N` for more, with every recent sender in
   `participants` in the same order — rather than after whoever posted last,
   so chats that share a last sender stay distinguishable, and a chat keeps
-  its title when someone different posts next. This server has no member-list
-  call, so this reads up to 30 recent messages (one small page) of each such
+  its title when someone different posts next. The title is built from
+  who wrote, not the member list, so it stays stable; it reads up to 30 recent messages (one small page) of each such
   chat returned (four at a time, cached until a new message arrives) and
   names the people who wrote in them; the title changes only when that set
   of people does. If the read fails, the chat keeps its last-sender title.
@@ -363,6 +363,23 @@ Everything is optional — by default the token is captured from your browser.
   per chat, so narrow a large listing with `since` / `until` or
   `unread_only`; chats whose read failed are counted in
   `messages_not_searched`.
+
+  **Who is in each chat** comes from the chat's own member list — the one
+  `teams_add_chat_members` changes — for titled and untitled group chats and
+  meeting chats alike, not from the title. Each row carries
+  `participants_available`. When `true`: `participants` (the names of everyone
+  but you, sorted), `participants_source: "members"`, `member_count` (you
+  included) and `participants_unnamed` (members with no known name — the
+  member list is MRIs only, so names come from the chat's recent senders, your
+  1:1s and the listing's last senders, never guessed). When `false`:
+  `participants_reason` says why (the read failed, the listing passed its cap,
+  or `participants: false`), and an untitled chat keeps its recent senders as
+  `participants` with `participants_source: "recent_senders"`. To stay fast,
+  a listing reads member lists only for the group and meeting chats it
+  returns, at most 20 per call (four at a time; one member read plus one
+  30-message page each), cached until the chat has a new message — adding or
+  removing someone posts one, so a cached list is never stale. A 1:1 and the
+  self-chat need no read. `participants: false` skips the member reads.
   Conversations the chat service marks favorite or pinned carry
   `favorite: true` / `pinned: true` and lead the plain listing (favorites,
   then pinned); `unread_only` keeps most-recent-first order but carries the
@@ -381,7 +398,11 @@ Everything is optional — by default the token is captured from your browser.
   `teams_list_conversations`) and
   `limit` (default 50, max 500).
 - `teams_list_messages` — read any chat or channel by id or name,
-  oldest first: sender, `senderMri` (the sender's MRI, `8:orgid:…` — pass it
+  oldest first. In full format its `conversation` says who is in it, as a
+  `teams_list_conversations` row does (`participants`,
+  `participants_available`, `member_count`, `participants_unnamed`, or
+  `participants_reason` — a channel's members are its team's roster, which
+  this server cannot list). Each message has its sender, `senderMri` (the sender's MRI, `8:orgid:…` — pass it
   to `teams_get_profile`), time (UTC, ISO 8601), text, subject, edited/deleted
   flags and attachments. `sender_email: true` (full format only) also adds
   `senderEmail`, looked up in your organisation's directory once per sender
@@ -683,6 +704,18 @@ Everything is optional — by default the token is captured from your browser.
   stored; if presence cannot be read, `presence_error` says why and the cards
   still come back. Uses the directory token (see
   [Substrate search](#substrate-search)). Read-only.
+- `teams_get_chat_members` — who is in one chat (a group chat, titled or not,
+  a meeting chat or a 1:1), from its own member list: `members` (`mri`,
+  `role`, `name` when known, `email` with `resolve_names`, `you` for you),
+  `member_count`, `participants` and `participants_unnamed`. `person` (one or
+  up to 20 MRIs, emails or names) checks who is in it before you @-mention
+  them: each check is `in_chat: true` (with the matching members), `false`, or
+  `"unknown"` with a hint when a member has no known name — never a guessed
+  `false`. `resolve_names: true` asks the directory for unnamed members (up to
+  50; needs the Substrate search token, as `teams_get_profile` does). A
+  channel answers `participants_available: false` with `participants_reason`.
+  The send preview already warns when a mention's person is not a member of
+  the chat (`mention_notes`, `in_conversation: false`). Read-only.
 - `teams_get_transcript` — the transcript of a recorded Teams meeting, read from
   its meeting chat (`conversation`: the chat's id or a substring of its title).
   It reads **Teams' own copy** of the transcript — the one the meeting's Recap

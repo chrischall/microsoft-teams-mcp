@@ -301,6 +301,10 @@
       "description": "Get what a meeting's Recap tab shows — recordings, transcripts, meeting notes, attendance reports and shared files — per occurrence"
     },
     {
+      "name": "teams_get_chat_members",
+      "description": "List who is in a chat from its own member list (titled, untitled and meeting chats) and check whether given people are in it before @-mentioning them"
+    },
+    {
       "name": "teams_get_profile",
       "description": "Look up a colleague's profile card — job title, department, office, city, company, manager, email, chat address and MRI — by email, UPN, MRI or name (up to 50); last seen and local time on request"
     },
