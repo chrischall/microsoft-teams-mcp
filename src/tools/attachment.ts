@@ -48,8 +48,11 @@ import {
   errorKindOf,
   errorStatusOf,
   expandPath,
+  extensionForMime,
+  isSafeExtension,
   readEnvVar,
   toolAnnotations,
+  writeUniqueFile,
 } from '@chrischall/mcp-utils';
 import { deliverFile, isHostedEnv, type DeliveredFile } from '@chrischall/mcp-utils/export';
 import {
@@ -58,8 +61,10 @@ import {
   detectConvertible,
   type ConvertResult,
 } from '@chrischall/mcp-utils/convert';
+import { copyFile, readFile, rename, rm, rmdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { MAX_DOWNLOAD_ENV, type DownloadedToDisk } from '../sharepoint.js';
 import type { RawMessage } from '../chatsvc.js';
 import type { TeamsDeps } from '../deps.js';
 import type { FileAttachment, NormalisedMessage } from '../model.js';
@@ -78,12 +83,28 @@ import { EXPORT_OUTPUT_ENV, EXPORT_SERVER_NAME } from './export.js';
 const MAX_RAW_MESSAGES = 4000;
 
 /**
- * Largest shared file whose contents are downloaded. Past this the bounded read
- * in `SharePointClient` aborts and the file degrades to metadata + its open
- * link. What is downloaded is not necessarily inlined: `deliverFile` inlines
+ * Largest shared file read into memory (to inline or convert). Past this the
+ * downloaded file is kept on disk and handed over as a saved file (local) or a
+ * download link (hosted) — see {@link DEFAULT_MAX_DOWNLOAD_BYTES}. What is downloaded is not necessarily inlined: `deliverFile` inlines
  * only up to 10 MiB and hands anything larger over as a link or a saved file.
  */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+/**
+ * Default cap on a shared file handed over ON DISK (local installs): 1 GiB.
+ * A file over {@link MAX_FILE_BYTES} is not read into memory — the client keeps
+ * the downloaded file and the tool moves it into the download folder, so it is
+ * fetched once and never discarded. Raised per call by `max_bytes`, or by
+ * `TEAMS_MAX_DOWNLOAD_BYTES`.
+ */
+export const DEFAULT_MAX_DOWNLOAD_BYTES = 1024 ** 3;
+
+/**
+ * The hosted default: 100 MiB. A hosted server streams a large file to its own
+ * disk, then holds it in memory once to PUT it to the blob store for a link, so
+ * its default stays lower; `max_bytes` / `TEAMS_MAX_DOWNLOAD_BYTES` raise it.
+ */
+export const DEFAULT_HOSTED_MAX_DOWNLOAD_BYTES = 100 * 1024 ** 2;
 
 /**
  * Output caps for a conversion: the library defaults, spelled out because they
@@ -132,6 +153,10 @@ export function registerAttachmentTools(
         'or images come back with the original as a link or saved file, never inlined beside them; the ' +
         "caption's converted lists what came back, and a file that will not convert is handed over as above " +
         'with the reason in conversion_error. ' +
+        'A shared file over 25 MiB is never read into the result: it is downloaded once and handed over ' +
+        'unconverted, with a note — saved (path) on a local install, a download link on a hosted one — up to ' +
+        `max_bytes (default 1 GiB local, 100 MiB hosted, or ${MAX_DOWNLOAD_ENV}); past that the call fails ` +
+        'with an error naming the size and the limit. ' +
         'The first download may need your Teams tab reloaded to capture a short-lived SharePoint token, which ' +
         'then serves every SharePoint host; a file your account cannot open, or one that could not be fetched, ' +
         'comes back as metadata and its open link instead of failing. On a local install, a file on a SharePoint ' +
@@ -163,9 +188,19 @@ export function registerAttachmentTools(
               'and return its path instead of its contents; a hosted install returns a download link instead. Default false.',
           ),
         convert: z.enum(CONVERT_MODES).optional().describe(CONVERT_DESCRIPTION),
+        max_bytes: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            'Largest shared file to download, in bytes, on a local install (default 1 GiB, or ' +
+              `${MAX_DOWNLOAD_ENV}). A file over 25 MiB is never read into this result: it is saved to the download ` +
+              'folder and its path returned. Hosted installs default to 100 MiB and return a download link.',
+          ),
       },
     },
-    async ({ conversation, message_id, ref, save = false, convert = 'auto' }) => {
+    async ({ conversation, message_id, ref, save = false, convert = 'auto', max_bytes }) => {
       try {
         // A message id IS its arrival ms, and pages run newest first: the first
         // message older than it means it was not there.
@@ -206,7 +241,7 @@ export function registerAttachmentTools(
           return { content: [...delivered.content, ...caption.content] };
         }
 
-        return downloadSharedFile(sharepoint, found.file, message, { conversation, message_id }, naming, save, convert);
+        return downloadSharedFile(sharepoint, found.file, message, { conversation, message_id }, naming, save, convert, max_bytes);
       } catch (err) {
         throw wrapApiError(err, 'get the attachment');
       }
@@ -229,19 +264,28 @@ async function downloadSharedFile(
   naming: Promise<ConversationNameFields>,
   save: boolean,
   convert: ConvertOption,
+  maxBytes?: number,
 ): Promise<CallToolResult> {
   if (file.url === undefined) {
     return untrustedResult({ ...file, content_available: false, hint: FILE_HINT });
   }
 
-  let downloaded: Downloaded;
+  // A file over the in-memory cap is kept on disk (fetched once, never
+  // discarded): saved into the download folder locally, or turned into a
+  // download link from the blob store when hosted.
+  let fetched: Downloaded | DownloadedToDisk;
   try {
-    downloaded = await sharepoint.downloadFile(file.url, MAX_FILE_BYTES);
+    fetched = await sharepoint.downloadFile(file.url, MAX_FILE_BYTES, { diskMaxBytes: diskCap(maxBytes) });
   } catch (err) {
+    // Refused for its size: a real, actionable error naming the size and the
+    // limit — not a degrade that reads as "could not fetch".
+    if (errorKindOf(err) === 'too_large') throw err;
     // Graceful degrade: a file that could not be fetched comes back as metadata
     // and its link, never as a tool failure (see the docblock).
     return untrustedResult({ ...file, content_available: false, hint: degradeHint(err, hostOf(file.url)) });
   }
+  if ('path' in fetched) return savedLargeFile(fetched, file, message, ids, naming, save);
+  const downloaded = fetched;
 
   // A PDF / workbook / deck is converted for the model to read, unless the
   // caller asked for the file itself (save) or for no conversion.
@@ -361,6 +405,85 @@ async function convertedResult(
     ...(await messageFields(message, ids, naming)),
   });
   return { content: [...header.content, ...blocks, ...caption.content] };
+}
+
+/** The on-disk cap: `max_bytes`, else `TEAMS_MAX_DOWNLOAD_BYTES`, else {@link DEFAULT_MAX_DOWNLOAD_BYTES}. */
+function diskCap(maxBytes: number | undefined): number {
+  if (maxBytes !== undefined) return maxBytes;
+  const configured = Number(readEnvVar(MAX_DOWNLOAD_ENV));
+  if (Number.isInteger(configured) && configured > 0) return configured;
+  return isHostedEnv() ? DEFAULT_HOSTED_MAX_DOWNLOAD_BYTES : DEFAULT_MAX_DOWNLOAD_BYTES;
+}
+
+/**
+ * Hand over a file the client kept on disk (over the in-memory cap): move it
+ * into the download folder under its own name, never overwriting, and caption
+ * it. It is not read, inlined or converted.
+ */
+async function savedLargeFile(
+  kept: DownloadedToDisk,
+  file: FileAttachment,
+  message: NormalisedMessage,
+  ids: MessageIds,
+  naming: Promise<ConversationNameFields>,
+  save: boolean,
+): Promise<CallToolResult> {
+  const mb = (n: number) => `${Math.round(n / (1024 * 1024))} MB`;
+  const tooBigToRead = `The file is ${mb(kept.size)}, over the ${mb(MAX_FILE_BYTES)} limit for reading it here`;
+  let delivery: Record<string, string>;
+  if (isHostedEnv()) {
+    // Hosted: the caller cannot reach this disk — PUT it to the blob store once
+    // and hand over a signed link (deliverFile never writes a hosted disk).
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(kept.path);
+    } finally {
+      await rm(kept.path, { force: true }).catch(() => {});
+      if (basename(dirname(kept.path)).startsWith('teams-mcp-dl-')) await rmdir(dirname(kept.path)).catch(() => {});
+    }
+    const delivered = await deliver(bytes, file.name, kept.mimeType, { prefer: 'link', inlineMaxBytes: 0 });
+    delivery = deliveryFields(delivered);
+    if (!save) delivery.note = `${tooBigToRead}, so a download link is returned instead and it was not converted.`;
+  } else {
+    const path = await moveIntoDownloadDir(kept.path, file.name, kept.mimeType);
+    delivery = { via: 'disk', path };
+    if (!save) delivery.note = `${tooBigToRead}, so it was saved to disk instead and not converted.`;
+  }
+  return untrustedResult({
+    ...fileFields(file),
+    mimeType: kept.mimeType,
+    bytes: kept.size,
+    ...delivery,
+    ...(await messageFields(message, ids, naming)),
+  });
+}
+
+/**
+ * Move `src` into the download folder as a fresh, never-overwriting file named
+ * after `fileName` (the same naming as `deliverFile`'s disk route): claim the
+ * name with an exclusive create, then rename over the claim — or copy, when
+ * the temp file is on another volume. The temp folder the client made for a
+ * streamed download is removed once empty.
+ */
+async function moveIntoDownloadDir(src: string, fileName: string, mimeType: string): Promise<string> {
+  const dot = fileName.lastIndexOf('.');
+  const ownExt = dot > 0 ? fileName.slice(dot + 1).toLowerCase() : '';
+  const extension = ownExt !== '' && isSafeExtension(ownExt) ? ownExt : extensionForMime(mimeType);
+  const stem = dot > 0 && ownExt === extension ? fileName.slice(0, dot) : fileName;
+  const claimed = await writeUniqueFile({ dir: downloadDir(), baseName: stem, extension, bytes: new Uint8Array(0) });
+  try {
+    await rename(src, claimed);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EXDEV') {
+      await rm(claimed, { force: true }).catch(() => {});
+      throw err;
+    }
+    await copyFile(src, claimed);
+    await rm(src, { force: true }).catch(() => {});
+  }
+  // Only a folder the client itself made (`teams-mcp-dl-…`), and only if empty.
+  if (basename(dirname(src)).startsWith('teams-mcp-dl-')) await rmdir(dirname(src)).catch(() => {});
+  return claimed;
 }
 
 /** A shared file's downloaded bytes, as `SharePointClient.downloadFile` returns them. */

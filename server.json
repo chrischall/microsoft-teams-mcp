@@ -136,6 +136,13 @@
           "isSecret": false
         },
         {
+          "name": "TEAMS_MAX_DOWNLOAD_BYTES",
+          "description": "Largest shared file teams_get_attachment downloads, in bytes; a file over 25 MiB is handed over (saved to disk, or a link when hosted) rather than read into the result. Defaults to 1 GiB locally. Hosted installs default to 100 MiB and return a download link.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
           "name": "TEAMS_MCPS_REGION",
           "description": "The region in the Teams meeting-recap API path (teams.cloud.microsoft/api/mcps/<region>). Defaults to us. Leave blank unless your tenant lives elsewhere.",
           "isRequired": false,

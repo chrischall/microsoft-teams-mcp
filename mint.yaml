@@ -103,6 +103,12 @@ env:
     help: >-
       Folder teams_export_messages writes exports into (each export gets its own
       subfolder). Unset means ~/Downloads/microsoft-teams-mcp.
+  - name: TEAMS_MAX_DOWNLOAD_BYTES
+    required: false
+    help: >-
+      Largest shared file teams_get_attachment downloads, in bytes; a file over
+      25 MiB is saved to disk (or returned as a link when hosted) rather than
+      read into the result. Unset means 1 GiB locally, 100 MiB hosted.
   - name: TEAMS_SUBSTRATE_TOKEN_FILE
     required: false
     help: >-
