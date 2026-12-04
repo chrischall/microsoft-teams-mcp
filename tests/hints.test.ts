@@ -34,6 +34,7 @@ const EXPECTED_INTENT: Record<string, string> = {
   teams_export_messages: 'other',
   teams_get_transcript: 'lookup',
   teams_get_meeting_recap: 'lookup',
+  teams_find_meeting_chat: 'lookup',
   teams_get_profile: 'lookup',
   teams_get_chat_members: 'lookup',
   teams_send_message: 'send',

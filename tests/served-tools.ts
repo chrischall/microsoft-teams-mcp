@@ -23,6 +23,7 @@ import { registerTokenStatusTool } from '../src/tools/token-status.js';
 import { registerExportTools } from '../src/tools/export.js';
 import { registerTranscriptTools } from '../src/tools/transcript.js';
 import { registerRecapTools } from '../src/tools/recap.js';
+import { registerMeetingChatTools } from '../src/tools/meeting-chat.js';
 import { registerUploadSlotTools } from '../src/tools/upload-slots.js';
 import { registerProfileTools } from '../src/tools/profile.js';
 import { registerChatMembersTools } from '../src/tools/chat-members.js';
@@ -62,6 +63,7 @@ export async function servedTools() {
     registerExportTools(server, deps);
     registerTranscriptTools(server, deps);
     registerRecapTools(server, deps);
+    registerMeetingChatTools(server, deps);
     registerProfileTools(server, deps);
     registerUploadSlotTools(server);
   });

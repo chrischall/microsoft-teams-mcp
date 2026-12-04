@@ -8,6 +8,12 @@ and reactions, using your signed-in browser session.
 > This project was developed and is maintained by AI (Claude Code). Use at your
 > own discretion.
 
+**No calendar tools.** Creating, moving or editing meetings (time, attendees,
+show-as, reminders, recurrence) is done in Outlook — the Teams calendar is
+Outlook's calendar — with the Outlook MCP's `outlook_create_event`
+(`teamsMeeting: true`) / `outlook_update_event`; use `teams_find_meeting_chat`
+to go from an event to its chat.
+
 ## How it works
 
 Chats and channels are read through Teams' own **chat-service REST API**
@@ -687,6 +693,32 @@ Everything is optional — by default the token is captured from your browser.
   (default 50, max 200). Read from the chat service, so the Activity view
   does not need to be open; it never marks anything read (`teams_mark_read`
   marks chats and channels read, not the Activity feed).
+- `teams_find_meeting_chat` — from an Outlook calendar event to its Teams
+  meeting chat, so you can read or post in it (`teams_list_messages`,
+  `teams_send_message`) or get its recap and transcript
+  (`teams_get_meeting_recap`, `teams_get_transcript`). Pass at least one of:
+  `join_url` (the event's Teams join link — a classic
+  `…/l/meetup-join/19%3ameeting_…%40thread.v2/…` link names the chat directly
+  and is confirmed with one thread read; a short `…/meet/<id>?p=…` link is
+  matched against the join link each meeting chat stores; hosts
+  `teams.microsoft.com`, `teams.cloud.microsoft`, `teams.live.com`; a Safe
+  Links wrapper is refused — pass the link inside it), `ical_uid` (the event's
+  iCalUId; an occurrence of a recurring meeting matches its series' chat, as
+  the two differ only in the instance-date bytes 16–19) or, as a fallback,
+  `subject` (a substring of the meeting subject or chat title) with an
+  optional `date` (YYYY-MM-DD; a recurring series matches any day from its
+  start). Without a classic link, meeting chats active within `since_days`
+  (default 180) are searched newest first — from the meeting JSON the
+  conversation listing carries when it does, else by reading up to 100 chat
+  threads, 4 at a time — and `scanned` says how many and whether that bound
+  (`capped`) cut it short. Returns `found: true` with `conversation`
+  (`id`, `kind`, `title`), `meeting` (`subject`, `recurring`, `seriesStart`,
+  `joinUrl`, `iCalUid`), `matched_by` (`join_url_thread_id`, `join_url`,
+  `ical_uid_exact`, `ical_uid_series` or `subject`) and `next` (the calls to
+  make with the chat's id); several matches come back as `ambiguous: true`
+  with `candidates`, never guessed; none is `found: false` with what was
+  scanned — a meeting chat exists only once someone joins or posts, and an
+  invitee who never opened it may not be a member. Read-only.
 - `teams_get_meeting_recap` — what a meeting's Recap tab shows, from its
   meeting chat (`conversation`: the chat's id or a substring of its title):
   `recap.recordings` (start, end, `duration`, play `url`), `recap.transcripts`
