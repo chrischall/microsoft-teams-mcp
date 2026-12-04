@@ -170,6 +170,43 @@ describe('teams_find_meeting_chat', () => {
     expect(out.matched_by).toBe('ical_uid_series');
   });
 
+  // #170: the scan used to stop at the first batch holding ANY id match, so a
+  // series-only match in an early batch hid the exact chat in a later one.
+  it('keeps reading past a series-only match until it finds the exact chat in a later batch', async () => {
+    pinClock(NOW);
+    const near = (n: number) => `19:meeting_ZmlsbGVy${n}@thread.v2`;
+    const EXACT = '19:meeting_ZXhhY3Q@thread.v2';
+    const SERIES_ONLY = '19:meeting_c2VyaWVz@thread.v2';
+    const convs = [
+      meetingConv(SERIES_ONLY, 'Project Kickoff', NOW - DAY),
+      ...[1, 2, 3, 4, 5].map((n) => meetingConv(near(n), `Other ${n}`, NOW - (1 + n / 10) * DAY)),
+      meetingConv(EXACT, 'Project Kickoff', NOW - 3 * DAY),
+    ];
+    const threads: Record<string, RawThread> = {
+      [SERIES_ONLY]: thread(SERIES_ONLY, meetingJson({ subject: 'Project Kickoff', iCalUid: occurrenceOf(ONE_OFF_UID, '07E90A01'), meetingType: 'Scheduled' })),
+      [EXACT]: thread(EXACT, meetingJson({ subject: 'Project Kickoff', iCalUid: ONE_OFF_UID, meetingType: 'Scheduled' })),
+    };
+    for (const n of [1, 2, 3, 4, 5]) threads[near(n)] = thread(near(n), meetingJson({ subject: `Other ${n}`, iCalUid: OTHER_UID.replace('BBBB', `BB0${n}`) }));
+    const { chatsvc } = chatsvcWith(convs, threads);
+    const out = parseToolResult(await call(chatsvc, { ical_uid: ONE_OFF_UID })) as Out;
+    expect(out.found).toBe(true);
+    expect(out.conversation.id).toBe(EXACT);
+    expect(out.matched_by).toBe('ical_uid_exact');
+  });
+
+  it("still stops early on an occurrence's series chat: that is the best match it can have", async () => {
+    pinClock(NOW);
+    const many = Array.from({ length: 20 }, (_, n) => `19:meeting_bWFueQ${n}@thread.v2`);
+    const convs = [meetingConv(STANDUP, 'Team Standup', NOW - DAY), ...many.map((id, n) => meetingConv(id, `M${n}`, NOW - (2 + n) * DAY))];
+    const threads: Record<string, RawThread> = { [STANDUP]: thread(STANDUP, STANDUP_MEETING) };
+    for (const id of many) threads[id] = thread(id, meetingJson({ subject: 'x', iCalUid: OTHER_UID }));
+    const { chatsvc, getThread } = chatsvcWith(convs, threads);
+    const out = parseToolResult(await call(chatsvc, { ical_uid: occurrenceOf(SERIES, '07E90A01') })) as Out;
+    expect(out.conversation.id).toBe(STANDUP);
+    expect(out.matched_by).toBe('ical_uid_series');
+    expect(getThread.mock.calls.length).toBeLessThanOrEqual(4);
+  });
+
   it('calls an identical iCalUId an exact match', async () => {
     pinClock(NOW);
     const { chatsvc } = chatsvcWith(DEFAULT_CONVS(), DEFAULT_THREADS());
