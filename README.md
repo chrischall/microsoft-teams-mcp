@@ -335,14 +335,18 @@ Everything is optional — by default the token is captured from your browser.
   case-insensitive — this titles every untitled chat in the listing before
   `limit` applies, so it reads more than the other orders). A group chat with no topic is titled after
   who is in it — `Group chat: <the first three recent senders other than
-  you, sorted by name>` plus `+N` for more, with every recent sender in
-  `participants` in the same order — rather than after whoever posted last,
+  you, sorted by name>` plus `+N` for more — rather than after whoever posted last,
   so chats that share a last sender stay distinguishable, and a chat keeps
   its title when someone different posts next. The title is built from
   who wrote, not the member list, so it stays stable; it reads up to 30 recent messages (one small page) of each such
   chat returned (four at a time, cached until a new message arrives) and
   names the people who wrote in them; the title changes only when that set
   of people does. If the read fails, the chat keeps its last-sender title.
+  `participants` is separate from the title: since 0.15.2 it is every named
+  member of the chat's own member list, sorted by name (see
+  `participants_source`), for titled and untitled chats alike — no longer the
+  recent senders in title order; an untitled chat whose members cannot be read falls
+  back to its recent senders as `participants_source: "recent_senders"`.
   Every other tool that returns a conversation names it the same way: the
   Activity feed's `where`, an attachment's caption, search hits, read errors,
   and the conversation a send, reaction or mark-read targets. A 1:1 is titled by the

@@ -545,9 +545,9 @@ export class SharePointClient {
     const mb = (n: number) => `${Math.round(n / (1024 * 1024))} MB`;
     return new McpToolError(`The file is ${mb(size)}, larger than the ${mb(maxBytes)} download limit.`, {
       kind: 'too_large',
-      hint:
-        `This file is ${mb(size)}. On a local install, pass save: true with a larger max_bytes ` +
-        `(or set ${MAX_DOWNLOAD_ENV}) to save it to disk, or open it with its link.`,
+      // Generic: teams_export_messages shows this too, and has no max_bytes —
+      // teams_get_attachment adds its own advice (see `tooLargeFailure`).
+      hint: `This file is ${mb(size)}; open it with its link.`,
     });
   }
 

@@ -124,8 +124,8 @@ export const MATCH_REASON_DESCRIPTION =
 export const GROUP_TITLE_DESCRIPTION =
   'A group chat with no topic is titled "Group chat: " and the first three of its recent senders other ' +
   'than the user, sorted by name ("; " between names, "+N" for more) — so it does not change when a ' +
-  'different person posts last — and carries every such recent sender, in that order, as participants; ' +
-  'it is "(untitled group chat)" when no one else wrote recently. ' +
+  'different person posts last; it is "(untitled group chat)" when no one else wrote recently. Its ' +
+  'participants come from its member list, like any group chat\'s, not from the title. ' +
   'A 1:1 is titled by the other person, who is its one participant; it is "(1:1 chat)" when they ' +
   'wrote nothing recently.'
 
