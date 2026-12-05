@@ -256,9 +256,10 @@ on a matching major version. Install the bridge from
 [its releases page](https://github.com/nullnet-app/contextmint-bridge/releases):
 in Chrome, Edge or another Chromium browser, unzip the chrome zip and load it
 unpacked (`chrome://extensions` or `edge://extensions` → Developer mode → Load
-unpacked). Safari isn't available yet (it will ship inside the ContextMint app,
-which has no public download). If the bridge's browser is not your default
-browser, set `TEAMS_BROWSER` to it so the tabs this server opens land there.
+unpacked) until its Chrome Web Store listing is public. On macOS, Safari uses
+the ContextMint Bridge app (App Store; until that listing is public, the same
+releases page). If the bridge's browser is not your default browser, set
+`TEAMS_BROWSER` to it so the tabs this server opens land there.
 
 ContextMint Bridge is the fetchproxy browser extension under its new name,
 from the same maintainer — fetchproxy's own README
@@ -271,8 +272,8 @@ it (`shasum -a 256 -c contextmint-bridge-chrome-<version>.zip.sha256`).
 npm i -g @fetchproxy/cli
 ```
 
-The first call prints a 6-digit pair code to approve in the ContextMint
-Bridge popup; the grant persists.
+The first call prints an 8-digit pair code (`XXXX-XXXX`) to approve in the
+ContextMint Bridge popup; the grant persists.
 
 ### Install in opencode
 
