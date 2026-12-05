@@ -11,7 +11,7 @@
  * answer is "unknown", never a guessed "false".
  */
 import type { McpServer } from '@modelcontextprotocol/server';
-import { toolAnnotations } from '@chrischall/mcp-utils';
+import { messageOf, toolAnnotations } from '@chrischall/mcp-utils';
 import { z } from 'zod';
 import type { TeamsDeps } from '../deps.js';
 import { lookupProfiles, MAX_PROFILES } from '../profile.js';
@@ -175,7 +175,7 @@ export function registerChatMembersTools(
                 }),
               };
             } catch (err) {
-              directory_error = err instanceof Error ? err.message : String(err);
+              directory_error = messageOf(err);
             }
           }
         }

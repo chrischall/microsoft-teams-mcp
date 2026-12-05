@@ -22,7 +22,7 @@
  * A failure is classified into a stable code (the step that failed) and
  * remembered per token, for `teams_token_status`.
  */
-import { McpToolError, reportProgress } from '@chrischall/mcp-utils';
+import { McpToolError, messageOf, reportProgress } from '@chrischall/mcp-utils';
 
 /** The tokens this server captures. */
 export type TokenKind = 'chat_service' | 'substrate' | 'sharepoint' | 'recap';
@@ -124,7 +124,7 @@ export class TokenCaptureError extends Error {
 export function classifyCaptureFailure(err: unknown): CaptureCode {
   if (err instanceof TokenCaptureError) return err.code;
   if (err instanceof McpToolError && err.kind === 'credential_rejected') return 'token_rejected';
-  const message = err instanceof Error ? err.message : String(err);
+  const message = messageOf(err);
   if (/pair code|pairing required|pair-required|not granted|not in declared|awaiting[ -]approval|not yet allowed/i.test(message)) {
     return 'bridge_not_approved';
   }
@@ -214,7 +214,7 @@ export async function captureWithFeedback(opts: CaptureWithFeedbackOptions): Pro
     const code = classifyCaptureFailure(err);
     outcomes.set(token, { at: Date.now(), ok: false, waitedMs, windowMs, code });
     if (err instanceof McpToolError || err instanceof TokenCaptureError) throw err;
-    throw new TokenCaptureError(err instanceof Error ? err.message : String(err), {
+    throw new TokenCaptureError(messageOf(err), {
       token,
       code,
       waitedMs,
@@ -239,7 +239,7 @@ const DEFAULT_WINDOW_MS = 30_000;
 /** Which token a plain capture error is about, from its text; `chat_service` when it does not say. */
 function tokenOf(err: unknown): TokenKind {
   if (err instanceof TokenCaptureError) return err.token;
-  const message = err instanceof Error ? err.message : String(err);
+  const message = messageOf(err);
   if (/substrate/i.test(message)) return 'substrate';
   if (/sharepoint/i.test(message)) return 'sharepoint';
   if (/recap/i.test(message)) return 'recap';
@@ -258,7 +258,7 @@ export function captureFailure(err: unknown, action: string, tokenHint?: TokenKi
   const code = classifyCaptureFailure(err);
   const windowMs = err instanceof TokenCaptureError ? err.windowMs : DEFAULT_WINDOW_MS;
   const waited = err instanceof TokenCaptureError ? `waited ${seconds(err.waitedMs)} s` : `waited up to ${seconds(windowMs)} s`;
-  const message = err instanceof Error ? err.message : String(err);
+  const message = messageOf(err);
   const detail = bridgeDetail(message);
   const expired =
     err instanceof TokenCaptureError && err.previousExpiresAt !== undefined

@@ -17,7 +17,7 @@
  */
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { McpToolError, toolAnnotations } from '@chrischall/mcp-utils';
+import { McpToolError, messageOf, toolAnnotations } from '@chrischall/mcp-utils';
 import type { TeamsDeps } from '../deps.js';
 import { captureFailure, tokenAction, TokenCaptureError, type TokenKind } from '../capture-feedback.js';
 import { workMeta } from './hints.js';
@@ -90,7 +90,7 @@ export function registerTokenStatusTool(server: McpServer, { chatsvc, substrate 
               ? captureFailure(err, token === 'chat_service' ? 'read Teams' : 'search Teams', token)
               : err instanceof McpToolError
                 ? err
-                : new McpToolError(err instanceof Error ? err.message : String(err));
+                : new McpToolError(messageOf(err));
           error = described.message;
           nextStep = described.hint;
         }

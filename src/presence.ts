@@ -17,8 +17,8 @@
  * every field is optional, several spellings are read, and nothing throws on
  * shape.
  */
-import { isTimeZone, localIsoTime } from './model.js';
-import { readEnvVar } from '@chrischall/mcp-utils';
+import { localIsoTime } from './model.js';
+import { isValidTimeZone, readEnvVar } from '@chrischall/mcp-utils';
 
 /** The presence region asked when `TEAMS_CHATSVC_REGION` is unset — the chat service's default. */
 export const DEFAULT_PRESENCE_REGION = 'amer';
@@ -88,7 +88,7 @@ export function zoneOf(name: string | undefined): string | undefined {
   if (!s) return undefined;
   const mapped = WINDOWS_ZONES[s.toLowerCase()];
   if (mapped !== undefined) return mapped;
-  return s.includes('/') && isTimeZone(s) ? s : undefined;
+  return s.includes('/') && isValidTimeZone(s) ? s : undefined;
 }
 
 type Obj = Record<string, unknown>;

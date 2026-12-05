@@ -77,7 +77,7 @@
  * As with the other clients, the bridge is touched only to capture the token
  * (`substrate-auth.ts`); every request is a plain Node `fetch`.
  */
-import { fetchBounded, McpToolError, parseBoolEnv } from '@chrischall/mcp-utils';
+import { asRecord, asString, asStringArray, fetchBounded, McpToolError, parseBoolEnv, type JsonRecord } from '@chrischall/mcp-utils';
 import { describeTransportFailure } from './network-error.js';
 import { captureWithFeedback, tokenStatusOf, whileWaitingGuidance, type TokenStatus } from './capture-feedback.js';
 import { captureWindowMs } from './capture-window.js';
@@ -242,43 +242,33 @@ export function buildQueryBody(req: SubstrateSearchRequest): Record<string, unkn
   };
 }
 
-type Obj = Record<string, unknown>;
-
-function obj(v: unknown): Obj | undefined {
-  return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : undefined;
-}
-
-function str(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim() !== '' ? v : undefined;
-}
-
 function isoOf(v: unknown): string | undefined {
-  const s = str(v);
+  const s = asString(v);
   if (s === undefined) return undefined;
   const ms = Date.parse(s);
   return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
 }
 
 function mapResult(raw: unknown): SubstrateMessage | undefined {
-  const r = obj(raw);
-  const source = obj(r?.Source);
+  const r = asRecord(raw);
+  const source = asRecord(r?.Source);
   if (r === undefined || source === undefined) return undefined;
 
   // `19:x@thread.tacv2;messageid=<root>` for a channel post or reply; the bare id for a chat.
-  const clientConv = str(source.ClientConversationId) ?? str(source.ClientThreadId);
+  const clientConv = asString(source.ClientConversationId) ?? asString(source.ClientThreadId);
   if (clientConv === undefined) return undefined;
   const [conversationId, ...params] = clientConv.split(';');
-  if (str(conversationId) === undefined) return undefined;
+  if (asString(conversationId) === undefined) return undefined;
   const root = params.map((p) => /^messageid=(.+)$/i.exec(p.trim())?.[1]).find((v) => v !== undefined);
 
-  const messageId = str(source.InternetMessageId);
+  const messageId = asString(source.InternetMessageId);
   // `Sender` and `From` were identical on every hit seen live.
-  const from = obj(obj(source.Sender)?.EmailAddress) ?? obj(obj(source.From)?.EmailAddress);
-  const text = str(source.Preview) ?? str(r.HitHighlightedSummary) ?? '';
+  const from = asRecord(asRecord(source.Sender)?.EmailAddress) ?? asRecord(asRecord(source.From)?.EmailAddress);
+  const text = asString(source.Preview) ?? asString(r.HitHighlightedSummary) ?? '';
   const time = isoOf(source.DateTimeSent) ?? isoOf(source.DateTimeReceived) ?? isoOf(source.DateTimeCreated);
-  const sender = str(from?.Name);
-  const senderEmail = str(from?.Address);
-  const subject = str(source.Subject);
+  const sender = asString(from?.Name);
+  const senderEmail = asString(from?.Address);
+  const subject = asString(source.Subject);
 
   return {
     conversationId,
@@ -294,10 +284,10 @@ function mapResult(raw: unknown): SubstrateMessage | undefined {
 
 /** Parse a v2 query response into a page of message hits. Never throws on shape. */
 export function parseQueryResponse(body: unknown): SubstratePage {
-  const sets = obj(body)?.EntitySets;
-  const firstSet = Array.isArray(sets) ? obj(sets[0]) : undefined;
+  const sets = asRecord(body)?.EntitySets;
+  const firstSet = Array.isArray(sets) ? asRecord(sets[0]) : undefined;
   const resultSets = firstSet?.ResultSets;
-  const rs = Array.isArray(resultSets) ? obj(resultSets[0]) : undefined;
+  const rs = Array.isArray(resultSets) ? asRecord(resultSets[0]) : undefined;
   if (rs === undefined) return { results: [], moreAvailable: false, unmapped: 0 };
 
   // A query with no hits has no `Results` key at all (seen live).
@@ -337,12 +327,12 @@ const ORGID_MRI = /^8:orgid:\S+$/i;
  * ExternalDirectoryObjectId, lower-cased>`.
  */
 function mapSuggestion(raw: unknown): DirectoryPerson | undefined {
-  const r = obj(raw);
+  const r = asRecord(raw);
   if (r === undefined) return undefined;
-  const subtype = str(r.PeopleSubtype);
+  const subtype = asString(r.PeopleSubtype);
   if (subtype !== undefined && subtype !== 'OrganizationUser') return undefined;
-  const mriField = str(r.MRI)?.trim();
-  const oid = str(r.ExternalDirectoryObjectId)?.trim();
+  const mriField = asString(r.MRI)?.trim();
+  const oid = asString(r.ExternalDirectoryObjectId)?.trim();
   const mri =
     mriField !== undefined && ORGID_MRI.test(mriField)
       ? mriField
@@ -350,15 +340,15 @@ function mapSuggestion(raw: unknown): DirectoryPerson | undefined {
         ? `8:orgid:${oid.toLowerCase()}`
         : undefined;
   if (mri === undefined) return undefined;
-  const email = Array.isArray(r.EmailAddresses) ? r.EmailAddresses.map(str).find((e) => e !== undefined) : undefined;
-  const upn = str(r.UserPrincipalName);
-  const name = str(r.DisplayName)?.trim() ?? email ?? upn ?? mri;
-  const jobTitle = str(r.JobTitle);
-  const department = str(r.Department);
-  const company = str(r.CompanyName);
-  const officeLocation = str(r.OfficeLocation);
-  const city = str(r.City) ?? postalCity(r.PostalAddresses);
-  const chatAddress = str(r.ImAddress)?.trim().replace(/^sip:/i, '');
+  const email = asStringArray(r.EmailAddresses).at(0);
+  const upn = asString(r.UserPrincipalName);
+  const name = asString(r.DisplayName)?.trim() ?? email ?? upn ?? mri;
+  const jobTitle = asString(r.JobTitle);
+  const department = asString(r.Department);
+  const company = asString(r.CompanyName);
+  const officeLocation = asString(r.OfficeLocation);
+  const city = asString(r.City) ?? postalCity(r.PostalAddresses);
+  const chatAddress = asString(r.ImAddress)?.trim().replace(/^sip:/i, '');
   const manager = managerOf(r.Manager);
   return {
     mri,
@@ -378,31 +368,31 @@ function mapSuggestion(raw: unknown): DirectoryPerson | undefined {
 /** The first city among a suggestion's postal addresses, if any. */
 function postalCity(v: unknown): string | undefined {
   if (!Array.isArray(v)) return undefined;
-  return v.map((a) => str(obj(a)?.City)).find((c) => c !== undefined);
+  return v.map((a) => asString(asRecord(a)?.City)).find((c) => c !== undefined);
 }
 
 /** A manager given as a bare name, or as a person object (`DisplayName`/`Name`, `EmailAddresses`/`EmailAddress`). */
 function managerOf(v: unknown): DirectoryPerson['manager'] {
-  const name = str(v);
+  const name = asString(v);
   if (name !== undefined) return { displayName: name.trim() };
-  const m = obj(v);
+  const m = asRecord(v);
   if (m === undefined) return undefined;
-  const displayName = str(m.DisplayName) ?? str(m.Name);
+  const displayName = asString(m.DisplayName) ?? asString(m.Name);
   const email =
-    (Array.isArray(m.EmailAddresses) ? m.EmailAddresses.map(str).find((e) => e !== undefined) : undefined) ??
-    str(m.EmailAddress) ??
-    str(m.UserPrincipalName);
+    asStringArray(m.EmailAddresses).at(0) ??
+    asString(m.EmailAddress) ??
+    asString(m.UserPrincipalName);
   if (displayName === undefined && email === undefined) return undefined;
   return { ...(displayName !== undefined ? { displayName } : {}), ...(email !== undefined ? { email } : {}) };
 }
 
 /** Parse a suggestions response into the people who can be chat members, one per MRI. Never throws on shape. */
 export function parseSuggestionsResponse(body: unknown): DirectoryPerson[] {
-  const groups = obj(body)?.Groups;
+  const groups = asRecord(body)?.Groups;
   if (!Array.isArray(groups)) return [];
   const byMri = new Map<string, DirectoryPerson>();
   for (const g of groups) {
-    const group = obj(g);
+    const group = asRecord(g);
     if (group?.Type !== 'People' || !Array.isArray(group.Suggestions)) continue;
     for (const raw of group.Suggestions) {
       const p = mapSuggestion(raw);

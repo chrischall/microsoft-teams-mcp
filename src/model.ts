@@ -6,6 +6,7 @@
  * is tested in isolation from the client. Shapes are the ones recorded in the
  * "Verified live facts" section of `docs/plans/2026-10-10-chatsvc-api.md`.
  */
+import { offsetAt, wallPartsInZone } from '@chrischall/mcp-utils';
 import type { RawConversation, RawLastMessage, RawMessage } from './chatsvc.js';
 import { attr, bodyStructure, decodeEntities, htmlToText, mentionsOf, type MessageLink, type MessageMention } from './rich.js';
 
@@ -531,47 +532,23 @@ export function oldestFirst<T extends Pick<RawMessage, 'id' | 'originalarrivalti
     .map(({ m }) => m);
 }
 
-/** True when `Intl` knows `tz` as a time zone (an IANA name such as `America/New_York`, or `UTC`). */
-export function isTimeZone(tz: string): boolean {
-  if (tz.trim() === '') return false;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 const pad = (n: number, width = 2): string => String(n).padStart(width, '0');
 
 /**
  * An ISO instant as wall-clock time in `timeZone`, ISO 8601 with that zone's
  * offset at that instant (`2026-10-09T08:05:00.000-04:00`) — so DST is right
- * per message. `undefined` for an unreadable time; `timeZone` must be valid
- * ({@link isTimeZone}).
+ * per message. Always carries milliseconds (mcp-utils' `toIsoWithOffset` drops
+ * zero ones), so every `time_local` has one shape. `undefined` for an
+ * unreadable time; `timeZone` must be valid (`isValidTimeZone`).
  */
 export function localIsoTime(iso: string, timeZone: string): string | undefined {
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return undefined;
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).formatToParts(new Date(ms));
-  const get = (type: Intl.DateTimeFormatPartTypes): number => Number(parts.find((p) => p.type === type)?.value);
-  const millis = ((ms % 1000) + 1000) % 1000;
-  const wall = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'), millis);
-  const offsetMin = Math.round((wall - ms) / 60_000);
-  const sign = offsetMin < 0 ? '-' : '+';
-  const abs = Math.abs(offsetMin);
+  const at = new Date(ms);
+  const p = wallPartsInZone(at, timeZone);
   return (
-    `${pad(get('year'), 4)}-${pad(get('month'))}-${pad(get('day'))}T${pad(get('hour'))}:${pad(get('minute'))}:` +
-    `${pad(get('second'))}.${pad(millis, 3)}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
+    `${pad(p.year, 4)}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}:` +
+    `${pad(p.second)}.${pad(p.millisecond, 3)}${offsetAt(at, timeZone)}`
   );
 }
 

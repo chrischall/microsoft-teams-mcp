@@ -9,7 +9,7 @@
  * them, and never cached. A presence failure is reported, not raised.
  */
 import type { McpServer } from '@modelcontextprotocol/server';
-import { toolAnnotations } from '@chrischall/mcp-utils';
+import { messageOf, toolAnnotations } from '@chrischall/mcp-utils';
 import { z } from 'zod';
 import type { TeamsDeps } from '../deps.js';
 import { lookupProfiles, MAX_PROFILES, type ProfileResult } from '../profile.js';
@@ -80,7 +80,7 @@ export function registerProfileTools(
         const presence = await chatsvc.getPresence(mris);
         return untrustedResult({ profiles, presence, fetched_at });
       } catch (err) {
-        const error = err instanceof Error ? err.message : String(err);
+        const error = messageOf(err);
         const hint = (err as { hint?: unknown }).hint;
         return untrustedResult({
           profiles,

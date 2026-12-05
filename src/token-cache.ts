@@ -1,6 +1,7 @@
 import {
   createFileStatePersistence,
   isBearerTokens,
+  reportCacheWriteFailure as reportCacheWriteFailureFor,
   resolveStateFile,
   type BearerTokens,
   type SyncStatePersistence,
@@ -54,16 +55,12 @@ export function createTokenCache(
 }
 
 /**
- * Report a cache write that failed. Not fatal — the token is re-capturable —
- * but worth saying, because a read-only data dir otherwise looks exactly like a
- * server that simply never caches.
- *
- * stderr only; stdout is the JSON-RPC channel.
+ * Report a cache write that failed (mcp-utils' `reportCacheWriteFailure`).
+ * Not fatal — the token is re-capturable — but worth saying, because a
+ * read-only data dir otherwise looks exactly like a server that simply never
+ * caches. stderr only; stdout is the JSON-RPC channel.
  */
-export function reportCacheWriteFailure(err: unknown): void {
-  const detail = err instanceof Error ? err.message : String(err);
-  console.error(
-    `[microsoft-teams-mcp] could not cache the access token (${detail}); continuing ` +
-      'without the cache — every restart will re-capture from the browser.',
-  );
-}
+export const reportCacheWriteFailure = reportCacheWriteFailureFor('microsoft-teams-mcp', {
+  what: 'the access token',
+  consequence: 're-capture from the browser',
+});

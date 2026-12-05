@@ -14,7 +14,7 @@
  * of entries) so a later read or export part asks nothing again. A directory
  * failure is reported once and cached as nothing, so the next call retries.
  */
-import { mapWithConcurrency, McpToolError } from '@chrischall/mcp-utils';
+import { mapWithConcurrency, McpToolError, messageOf } from '@chrischall/mcp-utils';
 import type { SubstrateSearch } from './substrate.js';
 
 /** New senders one call looks up; the rest are counted as unresolved. */
@@ -100,7 +100,7 @@ export class SenderEmailResolver {
         if (email !== undefined) emails.set(key, email);
       } catch (err) {
         error ??= {
-          error: `Sender emails could not be looked up: ${err instanceof Error ? err.message : String(err)}`,
+          error: `Sender emails could not be looked up: ${messageOf(err)}`,
           hint:
             (err instanceof McpToolError ? err.hint : undefined) ??
             'Run any search in the Teams search box of a signed-in Teams tab, then retry (that is what lets this ' +
