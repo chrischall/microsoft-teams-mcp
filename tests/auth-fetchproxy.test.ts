@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 
 const captureRequestHeader = vi.fn();
 const start = vi.fn(async () => {});
@@ -19,6 +19,7 @@ const {
   captureTokenViaFetchproxy,
   CAPTURE_DECL,
   TRUST_DOMAINS,
+  getWsPort,
 } = await import('../src/auth-fetchproxy.js');
 
 const { bridgeCaptureDecls } = await import('../src/bridge-scope.js');
@@ -38,6 +39,24 @@ describe('stripBearer', () => {
     expect(stripBearer('Bearer abc')).toBe('abc');
     expect(stripBearer('bearer  abc ')).toBe('abc');
     expect(stripBearer('  abc  ')).toBe('abc');
+  });
+});
+
+describe('getWsPort', () => {
+  const saved = process.env.TEAMS_WS_PORT;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.TEAMS_WS_PORT;
+    else process.env.TEAMS_WS_PORT = saved;
+  });
+
+  it('is undefined when TEAMS_WS_PORT is unset, so FETCHPROXY_WS_PORT still applies', () => {
+    delete process.env.TEAMS_WS_PORT;
+    expect(getWsPort()).toBeUndefined();
+  });
+
+  it('reads TEAMS_WS_PORT when set', () => {
+    process.env.TEAMS_WS_PORT = '41234';
+    expect(getWsPort()).toBe(41_234);
   });
 });
 
@@ -70,12 +89,14 @@ describe('captureTokenViaFetchproxy', () => {
     );
     const opts = createFetchproxyTransport.mock.calls[0][0] as {
       domains: string[];
-      port: number;
+      port: number | undefined;
       capabilities: string[];
       captureHeaders: unknown[];
     };
     expect(opts.domains).toEqual(['teams.cloud.microsoft', 'sharepoint.com', 'substrate.office.com']);
-    expect(opts.port).toBe(37_149);
+    // No port when TEAMS_WS_PORT is unset: @fetchproxy/server then applies
+    // FETCHPROXY_WS_PORT ?? 37149 itself.
+    expect(opts.port).toBeUndefined();
     // The header capture beside mcp-utils' always-on fetch verb — and no DOM
     // read: the Activity feed comes from the chat service, not the page.
     expect([...opts.capabilities].sort()).toEqual(['capture_request_header', 'download', 'fetch']);

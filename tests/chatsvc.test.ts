@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { McpToolError, RequestTimeoutError, WriteOutcomeUnknownError, writeOutcomeStatus } from '@chrischall/mcp-utils';
 import { ChatServiceClient, DEFAULT_REGION, chatServiceBase } from '../src/chatsvc.js';
 import { TokenCaptureError } from '../src/capture-feedback.js';
+import { fakeJwt } from '@chrischall/mcp-utils/test';
 
 /** A hand-written fixture from `tests/fixtures/` — invented names and text only. */
 function fixture(name: string): unknown {
@@ -15,11 +16,7 @@ const ME_OID = '00000000-0000-0000-0000-0000000000a1';
 
 /** A JWT carrying `exp` and `oid`. The signature is irrelevant here. */
 function jwt(secondsFromNow = 3600, claims: Record<string, unknown> = { oid: ME_OID }): string {
-  const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  return `${b64({ alg: 'none' })}.${b64({
-    exp: Math.floor(Date.now() / 1000) + secondsFromNow,
-    ...claims,
-  })}.x`;
+  return fakeJwt({ exp: Math.floor(Date.now() / 1000) + secondsFromNow, ...claims });
 }
 
 /**

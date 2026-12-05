@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { isValidTimeZone } from '@chrischall/mcp-utils';
 import type { RawConversation, RawMessage } from '../src/chatsvc.js';
 import {
   conversationKind,
   conversationSummary,
   htmlToText,
   isUnread,
-  isTimeZone,
   isUnreadCandidate,
   isUserMessage,
   localIsoTime,
@@ -265,12 +265,13 @@ describe('localIsoTime', () => {
   });
 });
 
-describe('isTimeZone', () => {
+describe('isValidTimeZone (the tz check timezone.ts and presence.ts use)', () => {
   it('accepts IANA names and rejects anything Intl does not know', () => {
-    expect(isTimeZone('America/New_York')).toBe(true);
-    expect(isTimeZone('UTC')).toBe(true);
-    expect(isTimeZone('Mars/Olympus_Mons')).toBe(false);
-    expect(isTimeZone('')).toBe(false);
+    expect(isValidTimeZone('America/New_York')).toBe(true);
+    expect(isValidTimeZone('UTC')).toBe(true);
+    expect(isValidTimeZone('Mars/Olympus_Mons')).toBe(false);
+    expect(isValidTimeZone('')).toBe(false);
+    expect(isValidTimeZone('   ')).toBe(false);
   });
 });
 

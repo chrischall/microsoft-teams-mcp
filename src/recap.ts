@@ -37,7 +37,7 @@
  * (GUIDs, a hex occurrence id, a `19:…@thread.v2` id) — never to a URL taken
  * from a response.
  */
-import { fetchBounded, McpToolError, parseBoolEnv, readEnvVar } from '@chrischall/mcp-utils';
+import { asRecord, asString, fetchBounded, McpToolError, parseBoolEnv, readEnvVar, type JsonRecord } from '@chrischall/mcp-utils';
 import { createCapturedTokenManager, type TokenManager } from '@chrischall/mcp-utils/session';
 import type { RawThread } from './chatsvc.js';
 import { describeTransportFailure } from './network-error.js';
@@ -82,15 +82,8 @@ export interface MeetingInfo {
   joinUrl?: string;
 }
 
-type Obj = Record<string, unknown>;
-
-function obj(v: unknown): Obj | undefined {
-  return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : undefined;
-}
-
-function str(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined;
-}
+/** A non-blank string, trimmed (mcp-utils' `asString`); anything else is absent. */
+const str = (v: unknown): string | undefined => asString(v, { trim: true });
 
 function isoOf(v: unknown): string | undefined {
   const s = str(v);
@@ -111,15 +104,15 @@ function httpsUrl(v: unknown): string | undefined {
  */
 export function parseMeetingInfo(thread: RawThread): MeetingInfo | undefined {
   const raw = thread.properties?.meeting;
-  let m: Obj | undefined;
+  let m: JsonRecord | undefined;
   if (typeof raw === 'string') {
     try {
-      m = obj(JSON.parse(raw));
+      m = asRecord(JSON.parse(raw));
     } catch {
       return undefined;
     }
   } else {
-    m = obj(raw);
+    m = asRecord(raw);
   }
   const iCalUid = str(m?.iCalUid);
   const organizerId = str(m?.organizerId);
@@ -202,11 +195,11 @@ export interface RecapResource {
 
 /** The resources of a collab-object response, one per id. Never throws on shape. */
 export function parseCollabObject(body: unknown): RecapResource[] {
-  const list = obj(body)?.resources;
+  const list = asRecord(body)?.resources;
   if (!Array.isArray(list)) return [];
   const byId = new Map<string, RecapResource>();
   for (const raw of list) {
-    const r = obj(raw);
+    const r = asRecord(raw);
     const id = str(r?.id);
     const type = str(r?.type);
     if (r === undefined || id === undefined || type === undefined || byId.has(id)) continue;
@@ -216,7 +209,7 @@ export function parseCollabObject(body: unknown): RecapResource[] {
       id,
       type,
       ...(location !== undefined ? { location } : {}),
-      metadata: obj(r.metadata) ?? {},
+      metadata: asRecord(r.metadata) ?? {},
       ...(added !== undefined ? { added } : {}),
     });
   }

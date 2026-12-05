@@ -58,13 +58,15 @@ describe('captureSubstrateTokenViaFetchproxy', () => {
     );
     const opts = createFetchproxyTransport.mock.calls[0][0] as {
       domains: string[];
-      port: number;
+      port: number | undefined;
       capabilities: string[];
       captureHeaders: unknown[];
       fetchTimeoutMs: number;
     };
     expect(opts.domains).toEqual(['teams.cloud.microsoft', 'sharepoint.com', 'substrate.office.com']);
-    expect(opts.port).toBe(37_149);
+    // No port when TEAMS_WS_PORT is unset: @fetchproxy/server then applies
+    // FETCHPROXY_WS_PORT ?? 37149 itself.
+    expect(opts.port).toBeUndefined();
     expect([...opts.capabilities].sort()).toEqual(['capture_request_header', 'download', 'fetch']);
     // Declares the whole bridge scope (bridge-scope.ts); reads only its own header.
     expect(opts.captureHeaders).toEqual(bridgeCaptureDecls([]));

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { McpToolError } from '@chrischall/mcp-utils';
 import { ChatServiceClient } from '../src/chatsvc.js';
 import { DEFAULT_PRESENCE_REGION, parsePresenceResponse, presenceUrl, zoneOf } from '../src/presence.js';
+import { fakeJwt } from '@chrischall/mcp-utils/test';
 
 // Invented people only: no real names, addresses, MRIs or tenant ids.
 const A = '8:orgid:00000000-0000-0000-0000-00000000aaa1';
@@ -10,8 +11,7 @@ const B = '8:orgid:00000000-0000-0000-0000-00000000aaa2';
 const NOW = Date.UTC(2026, 6, 1, 16, 0, 0);
 
 function jwt(secondsFromNow = 3600): string {
-  const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  return `${b64({ alg: 'none' })}.${b64({ exp: Math.floor(Date.now() / 1000) + secondsFromNow, oid: 'x' })}.x`;
+  return fakeJwt({ exp: Math.floor(Date.now() / 1000) + secondsFromNow, oid: 'x' });
 }
 
 type FetchMock = ReturnType<typeof vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>>;

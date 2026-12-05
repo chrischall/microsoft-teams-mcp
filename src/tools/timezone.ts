@@ -5,8 +5,7 @@
  * supplies the default, so a user can set their zone once.
  */
 import { z } from 'zod';
-import { McpToolError, readEnvVar } from '@chrischall/mcp-utils';
-import { isTimeZone } from '../model.js';
+import { isValidTimeZone, McpToolError, readEnvVar } from '@chrischall/mcp-utils';
 
 export const TIME_ZONE_ENV = 'TEAMS_TIME_ZONE';
 
@@ -17,7 +16,7 @@ export const TIME_ZONE_DESCRIPTION =
 
 export const tzArg = z
   .string()
-  .refine(isTimeZone, { message: 'tz must be an IANA time zone such as America/New_York' })
+  .refine(isValidTimeZone, { message: 'tz must be an IANA time zone such as America/New_York' })
   .optional()
   .describe(
     'IANA time zone (e.g. America/New_York, Europe/London, UTC) to add each message\'s time_local in, ' +
@@ -34,7 +33,7 @@ export function resolveTimeZone(tz: string | undefined, env: NodeJS.ProcessEnv =
   if (tz !== undefined) return tz;
   const fromEnv = readEnvVar(TIME_ZONE_ENV, { env });
   if (fromEnv === undefined) return undefined;
-  if (!isTimeZone(fromEnv)) {
+  if (!isValidTimeZone(fromEnv)) {
     throw new McpToolError(`${TIME_ZONE_ENV} "${fromEnv}" is not an IANA time zone.`, {
       hint: `Set ${TIME_ZONE_ENV} to a name such as America/New_York, or unset it.`,
     });

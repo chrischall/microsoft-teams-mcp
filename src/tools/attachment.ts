@@ -43,13 +43,14 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
-  McpToolError,
   currentCallSignal,
   errorKindOf,
   errorStatusOf,
   expandPath,
   extensionForMime,
   isSafeExtension,
+  McpToolError,
+  messageOf,
   readEnvVar,
   toolAnnotations,
   writeUniqueFile,
@@ -391,7 +392,7 @@ async function convertedResult(
     original = {
       mimeType: downloaded.mimeType,
       via: 'none',
-      original_unavailable: err instanceof Error ? err.message : String(err),
+      original_unavailable: messageOf(err),
     };
   }
 
@@ -415,7 +416,7 @@ async function convertedResult(
  * hint is generic because teams_export_messages shows it too.
  */
 function tooLargeFailure(err: unknown, file: FileAttachment): McpToolError {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = messageOf(err);
   const link = file.openUrl !== undefined ? ` or open it in SharePoint: ${file.openUrl}` : ' or open it with its link';
   return new McpToolError(message, {
     kind: 'too_large',

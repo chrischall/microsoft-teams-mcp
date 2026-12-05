@@ -25,7 +25,7 @@
  *     run of its whole words. Several, or several near matches, come back as
  *     candidates.
  */
-import { mapWithConcurrency, McpToolError } from '@chrischall/mcp-utils';
+import { mapWithConcurrency, McpToolError, messageOf } from '@chrischall/mcp-utils';
 import type { DirectoryPerson, SubstrateSearch } from './substrate.js';
 import { normaliseName, personMri } from './tools/people.js';
 
@@ -167,7 +167,7 @@ async function byMri(query: string, mri: string, ask: (text: string) => Promise<
  * as the group-chat member tools word it.
  */
 export function directoryFailed(err: unknown): McpToolError {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = messageOf(err);
   const own = err instanceof McpToolError ? err.hint : undefined;
   return new McpToolError(`Could not look up profiles because the directory could not be searched: ${message}`, {
     hint:

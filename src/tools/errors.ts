@@ -1,4 +1,4 @@
-import { McpToolError } from '@chrischall/mcp-utils';
+import { McpToolError, messageOf } from '@chrischall/mcp-utils';
 import { captureFailure, TokenCaptureError } from '../capture-feedback.js';
 
 /**
@@ -12,7 +12,7 @@ import { captureFailure, TokenCaptureError } from '../capture-feedback.js';
  */
 export function wrapApiError(err: unknown, action: string): McpToolError {
   if (err instanceof McpToolError) return err;
-  const message = err instanceof Error ? err.message : String(err);
+  const message = messageOf(err);
   if (err instanceof TokenCaptureError || /could not capture a .*token/i.test(message)) {
     return captureFailure(err, action);
   }

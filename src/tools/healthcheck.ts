@@ -32,7 +32,7 @@
  * the `.mcpb` bundle.
  */
 import type { McpServer } from '@modelcontextprotocol/server';
-import { toolAnnotations } from '@chrischall/mcp-utils';
+import { messageOf, toolAnnotations } from '@chrischall/mcp-utils';
 import { credentialHealthcheckDescription, runCredentialHealthcheck } from '@chrischall/mcp-utils/healthcheck';
 import type { TeamsDeps } from '../deps.js';
 import { captureErrorCode, captureFailure, classifyCaptureFailure, TokenCaptureError } from '../capture-feedback.js';
@@ -95,7 +95,7 @@ export function registerHealthcheckTool(server: McpServer, { chatsvc }: Pick<Tea
         // A capture failure names its step, how long it waited and a stable code
         // (`capture-feedback.ts`); the hint says to act WHILE the retry waits.
         classifyThrown: (err) => {
-          if (!(err instanceof TokenCaptureError) && !/could not capture a Teams token/i.test(err instanceof Error ? err.message : String(err))) {
+          if (!(err instanceof TokenCaptureError) && !/could not capture a Teams token/i.test(messageOf(err))) {
             return undefined;
           }
           const described = captureFailure(err, 'verify the chat service', 'chat_service');

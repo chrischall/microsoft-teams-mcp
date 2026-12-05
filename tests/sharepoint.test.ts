@@ -4,14 +4,14 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpToolError } from '@chrischall/mcp-utils';
 import { SharePointClient } from '../src/sharepoint.js';
+import { fakeJwt } from '@chrischall/mcp-utils/test';
 
 /**
  * A JWT carrying `exp`. The signature is irrelevant — `decodeJwtExp` only reads
  * the payload. Opaque filler, never a real token.
  */
 function jwt(secondsFromNow = 3000): string {
-  const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  return `${b64({ alg: 'none' })}.${b64({ exp: Math.floor(Date.now() / 1000) + secondsFromNow })}.x`;
+  return fakeJwt({ exp: Math.floor(Date.now() / 1000) + secondsFromNow });
 }
 
 /**

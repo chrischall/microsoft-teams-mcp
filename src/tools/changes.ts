@@ -30,14 +30,14 @@
  * a conversation the listing called quiet is then not skipped), and it stays
  * at the input time when any read failed. Nothing writes the read marker.
  */
-import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
+  briefLine,
+  briefResult,
   mapWithConcurrency,
   McpToolError,
   toolAnnotations,
-  UNTRUSTED_CONTENT_RULE,
-  untrustedEnvelope,
 } from '@chrischall/mcp-utils';
 import type { TeamsDeps } from '../deps.js';
 import {
@@ -179,47 +179,13 @@ async function readChanges(
   };
 }
 
-/** The longest line `view: 'brief'` answers (the context-groups contract). */
-export const BRIEF_MAX = 120;
-
 /** A changed conversation's brief status: how many messages arrived, and how many of them from others. */
 function briefStatus(read: ChangeRead): string {
   return `${read.count}${read.truncated ? '+' : ''} new, ${read.fromOthers} from others`;
 }
 
-/**
- * One brief line, `title — <ISO date | no date> — <status>`, at most
- * {@link BRIEF_MAX} characters as a WHOLE: the title is flattened to one line
- * (a chat topic can carry newlines) and shortened first, never the date or the
- * status (both are this MCP's own and short). A title that starts with `-- `
- * or `\` is escaped with one leading `\`, so a topic someone set can never
- * read as a note line (the consolidated brief-view contract; the gateway
- * strips that one backslash).
- */
-export function briefLine(title: string, time: string | undefined, status: string): string {
-  const tail = ` — ${time ?? 'no date'} — ${status}`;
-  const flat = title.replace(/\s+/g, ' ').trim() || '(untitled)';
-  const escaped = flat.startsWith('-- ') || flat.startsWith('\\') ? `\\${flat}` : flat;
-  const room = BRIEF_MAX - tail.length;
-  const shown = escaped.length > room ? `${escaped.slice(0, Math.max(room - 1, 0)).trimEnd()}…` : escaped;
-  return `${shown}${tail}`;
-}
-
 /** Who writes a brief line's third-party text: the note the envelope carries ahead of it. */
-const BRIEF_NOTE = `Conversation titles below are set by other people in Microsoft Teams. ${UNTRUSTED_CONTENT_RULE}`;
-
-/**
- * The brief answer: its lines inside the fleet untrusted-data envelope as
- * `data: string[]`, minified, note first — the titles are chat topics and
- * participant names other people set. A line starting `-- ` is a note:
- * `-- none` when nothing is new, `-- error: …` when some reads failed.
- */
-function briefResult(lines: string[], failed: number): CallToolResult {
-  const out = [...lines];
-  if (failed > 0) out.push(`-- error: ${failed} conversation${failed === 1 ? '' : 's'} could not be read.`);
-  if (out.length === 0) out.push('-- none');
-  return { content: [{ type: 'text', text: JSON.stringify(untrustedEnvelope(out, { note: BRIEF_NOTE })) }] };
-}
+const BRIEF_WHO_WROTE = 'Conversation titles below are set by other people in Microsoft Teams.';
 
 export function registerChangesTools(server: McpServer, { chatsvc }: Pick<TeamsDeps, 'chatsvc'>): void {
   server.registerTool(
@@ -365,9 +331,19 @@ export function registerChangesTools(server: McpServer, { chatsvc }: Pick<TeamsD
           after_message_id,
         }));
         if (view === 'brief') {
+          // The date slot keeps the newest message's full ISO time, as before:
+          // "what's new" is about hours, not days.
           return briefResult(
-            changed.map(({ read }, i) => briefLine(titled[i].title, read.newestTime, briefStatus(read))),
-            failed.length,
+            changed.map(({ read }, i) =>
+              briefLine({ title: titled[i].title, date: read.newestTime, status: briefStatus(read) }),
+            ),
+            {
+              whoWrote: BRIEF_WHO_WROTE,
+              errors:
+                failed.length > 0
+                  ? [`${failed.length} conversation${failed.length === 1 ? '' : 's'} could not be read.`]
+                  : [],
+            },
           );
         }
         const errors = failed.map((f, i) => ({

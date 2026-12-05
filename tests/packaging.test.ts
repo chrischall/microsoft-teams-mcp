@@ -2,108 +2,43 @@ import { describe, expect, it } from 'vitest';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { versionSyncTest } from '@chrischall/mcp-utils/test';
+import { checkManifestRoster, checkPackaging, checkReleaseFiles } from '@chrischall/mcp-utils/test';
 import { servedTools } from './served-tools.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p: string) => JSON.parse(readFileSync(join(root, p), 'utf8'));
-const pkg = read('package.json');
 
-describe('version sync', () => {
-  it('keeps every version marker equal to package.json', () => {
-    expect(versionSyncTest({ srcDir: join(root, 'src'), pkgPath: join(root, 'package.json') })).toEqual(
-      [],
-    );
-  });
-
-  it('keeps the manifests on the same version', () => {
-    const v = pkg.version;
-    expect(read('manifest.json').version).toBe(v);
-    expect(read('server.json').version).toBe(v);
-    expect(read('server.json').packages[0].version).toBe(v);
-    expect(read('.claude-plugin/plugin.json').version).toBe(v);
-    expect(read('.claude-plugin/marketplace.json').metadata.version).toBe(v);
-    expect(read('.claude-plugin/marketplace.json').plugins[0].version).toBe(v);
-  });
-
-  it('registers every version-bearing file with release-please', () => {
-    const extras = read('release-please-config.json').packages['.']['extra-files'];
-    const paths = extras.map((e: unknown) => (typeof e === 'string' ? e : (e as { path: string }).path));
-    for (const p of [
-      'manifest.json',
-      'server.json',
-      '.claude-plugin/plugin.json',
-      '.claude-plugin/marketplace.json',
-      'src/version.ts',
-    ]) {
-      expect(paths).toContain(p);
-    }
+describe('release files', () => {
+  it('keeps every version-bearing file on package.json\'s version and registered with release-please', () => {
+    expect(checkReleaseFiles({ root, versionFiles: ['src/version.ts'] })).toEqual([]);
   });
 });
 
 describe('publish scaffold', () => {
-  it('declares the repository url npm provenance validates against', () => {
-    expect(pkg.repository?.url).toBe(
-      'git+https://github.com/chrischall/microsoft-teams-mcp.git',
-    );
-  });
-
-  it('publishes under the chrischall scope with public access', () => {
-    expect(pkg.name).toBe('@chrischall/microsoft-teams-mcp');
-    expect(pkg.publishConfig?.access).toBe('public');
+  /**
+   * mcp-utils' checkPackaging: repository url, public scoped publish, `files`,
+   * plugin.json's `mcpServers` (Claude Code ignores an `mcp` key) pointing at a
+   * file that exists, every `.mcp.json` launching the published package (a
+   * git-source plugin install never builds dist/, fleet-audit#1195), the
+   * server.json description limit and schema date, and the mcpb manifest
+   * schema (`$schema`, manifest_version, keys, Node floor).
+   */
+  it('passes the fleet packaging checks', () => {
+    expect(checkPackaging({ root, requireFiles: ['server.json', '.claude-plugin'] })).toEqual([]);
   });
 
   /**
-   * Claude Code reads a plugin's MCP config from `mcpServers` (an unknown key
-   * such as `mcp` is silently ignored) and resolves the path against the
-   * PLUGIN ROOT -- the folder holding .claude-plugin/ -- not .claude-plugin/.
-   * The root .mcp.json always loads too, with a relative path meant for
-   * project-scoped launches; the plugin config must reuse its server name so
-   * it replaces that entry in a plugin install.
+   * The plugin config must reuse the root .mcp.json's server name so it
+   * replaces that entry in a plugin install.
    */
-  it('points the plugin at a config that resolves under a plugin install', () => {
+  it('names the plugin\'s server as the root .mcp.json does', () => {
     const plugin = read('.claude-plugin/plugin.json');
-    expect(plugin).not.toHaveProperty('mcp');
-    expect(typeof plugin.mcpServers).toBe('string');
-
-    const rel = (plugin.mcpServers as string).replace(/^\.\//, '');
-    expect(existsSync(join(root, rel)), `${rel} must exist under the plugin root`).toBe(true);
-
-    const cfg = read(rel);
-    const names = Object.keys(cfg.mcpServers);
-    expect(names).toEqual(Object.keys(read('.mcp.json').mcpServers));
-    // A git-source plugin install never builds the repo, so dist/ is absent
-    // (fleet-audit#1195): the plugin launches the published package instead.
-    for (const name of names) {
-      expect(cfg.mcpServers[name].command).toBe('npx');
-      expect(cfg.mcpServers[name].args).toEqual(['-y', pkg.name]);
-    }
-  });
-
-  it('ships the files an install and a registration need', () => {
-    for (const f of ['dist', 'skills', 'mint.yaml', 'server.json', '.claude-plugin']) {
-      expect(pkg.files).toContain(f);
-    }
-  });
-
-  it('keeps the registry description within the 100-char schema limit', () => {
-    expect(read('server.json').description.length).toBeLessThanOrEqual(100);
+    const cfg = read((plugin.mcpServers as string).replace(/^\.\//, ''));
+    expect(Object.keys(cfg.mcpServers)).toEqual(Object.keys(read('.mcp.json').mcpServers));
   });
 
   it('keeps the mcpb runtime floor on an LTS Node so LTS users can install', () => {
     expect(read('manifest.json').compatibility.runtimes.node).toBe('>=22.5.0');
-  });
-
-  it('carries no key the mcpb schema would reject', () => {
-    const allowed = new Set([
-      '$schema', 'manifest_version', 'name', 'display_name', 'version',
-      'description', 'author', 'repository', 'homepage', 'support', 'license',
-      'keywords', 'server', 'user_config', 'tools', 'compatibility', 'icon',
-      'screenshots', 'long_description', 'documentation', 'privacy_policies',
-      'tools_generated', 'prompts', 'prompts_generated',
-    ]);
-    const unknown = Object.keys(read('manifest.json')).filter((k) => !allowed.has(k));
-    expect(unknown).toEqual([]);
   });
 
   it('names the same author in the .mcpb manifest as in the plugin manifest', () => {
@@ -111,9 +46,17 @@ describe('publish scaffold', () => {
     expect(read('manifest.json').author.name).toBe(read('.claude-plugin/plugin.json').author.name);
   });
 
-  it('does not ship mint.yaml inside the .mcpb bundle', () => {
-    const ignore = readFileSync(join(root, '.mcpbignore'), 'utf8');
-    expect(ignore).toMatch(/^\*\.ya?ml\s*$/m);
+  /**
+   * With no .mcpbignore, mcp-publish packs an allowlist: manifest.json,
+   * package.json, the entry point (dist/bundle.js) and whatever the manifest
+   * declares. That is all this server needs, so nothing else (mint.yaml,
+   * src/, node_modules) can ride along.
+   */
+  it('packs the .mcpb from the publish allowlist, declaring no extras', () => {
+    expect(existsSync(join(root, '.mcpbignore'))).toBe(false);
+    const m = read('manifest.json');
+    expect(m.server.entry_point).toBe('dist/bundle.js');
+    expect(m._meta?.['io.github.chrischall/mcp-publish']?.mcpb_include).toBeUndefined();
   });
 });
 
@@ -122,8 +65,10 @@ describe('publish scaffold', () => {
  * (.env.example / README): the bridge port, and the chat-service token's
  * source, cache, capture deadline and API base. `FETCHPROXY_WS_HOST` and
  * `FETCHPROXY_IDENTITY_DIR` are read by the bundled `@fetchproxy/server`
- * because this server never passes `host` / `identityDir`. It always passes
- * `port`, so `FETCHPROXY_WS_PORT` is NOT honoured and is not declared. The
+ * because this server never passes `host` / `identityDir`. It passes `port`
+ * only when `TEAMS_WS_PORT` is set, so the bundled server's own
+ * `FETCHPROXY_WS_PORT ?? 37149` default applies otherwise; `TEAMS_WS_PORT` is
+ * the one port key the install surfaces declare. The
  * `MCP_CONFIRM_*` keys are mcp-utils' `confirmWrite` settings for the two
  * write tools, as the README's confirmation table documents them.
  */
@@ -176,13 +121,7 @@ describe('install surface descriptions', () => {
 
 describe('manifest tool roster', () => {
   it('matches the registered tools in BOTH directions', async () => {
-    const registered = (await servedTools()).map((t) => t.name).sort();
-    const declared = read('manifest.json').tools.map((t: { name: string }) => t.name).sort();
-    expect(declared).toEqual(registered);
-
-    for (const t of read('manifest.json').tools) {
-      expect(t.description, `${t.name} needs a description`).toBeTruthy();
-    }
+    expect(checkManifestRoster({ root, registered: await servedTools() })).toEqual([]);
   });
 
   /**

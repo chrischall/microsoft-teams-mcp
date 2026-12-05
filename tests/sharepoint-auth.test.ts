@@ -103,14 +103,16 @@ describe('captureSharePointTokenViaFetchproxy', () => {
     );
     const opts = createFetchproxyTransport.mock.calls[0][0] as {
       domains: string[];
-      port: number;
+      port: number | undefined;
       capabilities: string[];
       captureHeaders: unknown[];
     };
     // The trust scope is the broad family domain, but the capture decl is the
     // concrete host (HOSTNAME_RE rejects a wildcard capture host).
     expect(opts.domains).toEqual(['teams.cloud.microsoft', 'sharepoint.com', 'substrate.office.com']);
-    expect(opts.port).toBe(37_149);
+    // No port when TEAMS_WS_PORT is unset: @fetchproxy/server then applies
+    // FETCHPROXY_WS_PORT ?? 37149 itself.
+    expect(opts.port).toBeUndefined();
     expect([...opts.capabilities].sort()).toEqual(['capture_request_header', 'download', 'fetch']);
     // The whole bridge scope plus the host about to be captured (bridge-scope.ts).
     expect(opts.captureHeaders).toEqual(bridgeCaptureDecls([HOST]));

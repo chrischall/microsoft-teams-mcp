@@ -35,9 +35,10 @@ import {
   confirmTokenParam,
   confirmWrite,
   McpToolError,
+  messageOf,
   toolAnnotations,
-  WriteOutcomeUnknownError,
   writeOutcomeStatus,
+  WriteOutcomeUnknownError,
 } from '@chrischall/mcp-utils';
 import type { ChatServiceClient, RawThread } from '../chatsvc.js';
 import type { TeamsDeps } from '../deps.js';
@@ -227,7 +228,7 @@ async function applyMemberChanges(
       outcomes.push({ p });
     } catch (e) {
       if (e instanceof WriteOutcomeUnknownError) outcomes.push({ p, unconfirmed: e });
-      else outcomes.push({ p, error: e instanceof Error ? e.message : String(e) });
+      else outcomes.push({ p, error: messageOf(e) });
     }
   }
 
@@ -437,7 +438,7 @@ async function postFirstMessage(
     sentId = (await chatsvc.sendMessage(conversationId, body)).id;
   } catch (e) {
     if (e instanceof WriteOutcomeUnknownError) return { status: 'unknown', reason: unconfirmedWhy(e) };
-    return { status: 'failed', error: e instanceof Error ? e.message : String(e) };
+    return { status: 'failed', error: messageOf(e) };
   }
   let found: string | undefined;
   let readBackFailed = false;

@@ -1,6 +1,7 @@
 // The full served tool surface, registered against a stub client, for tests
-// that assert on what `tools/list` actually publishes.
-import { createTestHarness } from '@chrischall/mcp-utils/test';
+// that assert on what `tools/list` actually publishes (annotations, inputSchema
+// and _meta included — mcp-utils' listRegisteredTools).
+import { listRegisteredTools } from '@chrischall/mcp-utils/test';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { ChatServiceClient } from '../src/chatsvc.js';
 import type { SharePointClient } from '../src/sharepoint.js';
@@ -42,7 +43,7 @@ export async function servedTools() {
     sharepoint: { downloadFile: async () => ({ mimeType: '', data: Buffer.alloc(0), size: 0 }) } as unknown as SharePointClient,
   };
 
-  const h = await createTestHarness((server: McpServer) => {
+  return listRegisteredTools((server: McpServer) => {
     registerChatTools(server, deps);
     registerChannelTools(server, deps);
     registerConversationTools(server, deps);
@@ -67,9 +68,4 @@ export async function servedTools() {
     registerProfileTools(server, deps);
     registerUploadSlotTools(server);
   });
-  try {
-    return (await h.client.listTools()).tools;
-  } finally {
-    await h.close();
-  }
 }

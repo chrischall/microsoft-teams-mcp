@@ -256,9 +256,10 @@ on a matching major version. Install the bridge from
 [its releases page](https://github.com/nullnet-app/contextmint-bridge/releases):
 in Chrome, Edge or another Chromium browser, unzip the chrome zip and load it
 unpacked (`chrome://extensions` or `edge://extensions` → Developer mode → Load
-unpacked). Safari isn't available yet (it will ship inside the ContextMint app,
-which has no public download). If the bridge's browser is not your default
-browser, set `TEAMS_BROWSER` to it so the tabs this server opens land there.
+unpacked) until its Chrome Web Store listing is public. On macOS, Safari uses
+the ContextMint Bridge app (App Store; until that listing is public, the same
+releases page). If the bridge's browser is not your default browser, set
+`TEAMS_BROWSER` to it so the tabs this server opens land there.
 
 ContextMint Bridge is the fetchproxy browser extension under its new name,
 from the same maintainer — fetchproxy's own README
@@ -271,8 +272,8 @@ it (`shasum -a 256 -c contextmint-bridge-chrome-<version>.zip.sha256`).
 npm i -g @fetchproxy/cli
 ```
 
-The first call prints a 6-digit pair code to approve in the ContextMint
-Bridge popup; the grant persists.
+The first call prints an 8-digit pair code (`XXXX-XXXX`) to approve in the
+ContextMint Bridge popup; the grant persists.
 
 ### Install in opencode
 
@@ -317,7 +318,7 @@ Everything is optional — by default the token is captured from your browser.
 | `TEAMS_TIME_ZONE` | Default IANA time zone (e.g. `America/New_York`) for the `tz` argument of `teams_list_messages` and `teams_list_unread_messages`: each message then carries `time_local` (ISO 8601 with offset) next to its UTC `time`. Unset means no `time_local` unless `tz` is passed; a name `Intl` does not know is reported as an error. |
 | `TEAMS_OUTPUT_DIR` | Folder `teams_export_messages` (and `teams_get_transcript` with `save`, and `teams_get_attachment` with `save`, for a file over 10 MiB, or for the original of a converted PDF, workbook or deck) writes into (each export gets its own timestamped subfolder). Defaults to `~/Downloads/microsoft-teams-mcp`. When set, a per-call `dest` must lie inside it; when unset, `dest` must be under `~/Downloads`, `~/Documents` or `~/Desktop`. |
 | `TEAMS_MAX_DOWNLOAD_BYTES` | Largest shared file `teams_get_attachment` downloads, in bytes (a file over 25 MiB is saved to `TEAMS_OUTPUT_DIR`, or returned as a link when hosted, rather than read into the result). Defaults to 1 GiB locally; a call's `max_bytes` overrides it. Hosted installs default to 100 MiB and return a download link. |
-| `TEAMS_WS_PORT` | fetchproxy concentrator port. Defaults to `37149`, the fleet-wide shared port. |
+| `TEAMS_WS_PORT` | fetchproxy concentrator port. Unset, the bridge uses `FETCHPROXY_WS_PORT` if set, else `37149`, the fleet-wide shared port. |
 | `FETCHPROXY_WS_HOST` | Bind interface for the bridge (default `127.0.0.1`; a literal IP only, anything else is ignored). Keep on loopback — it exists for ONE topology: a hosted child in its own network namespace. |
 | `FETCHPROXY_IDENTITY_DIR` | Where to store the long-term fetchproxy identity keypair (default `~/.fetchproxy/identity/`; an absolute path only, anything else is ignored). Exists for a host that runs a separate child per caller, so they can share one identity. |
 
