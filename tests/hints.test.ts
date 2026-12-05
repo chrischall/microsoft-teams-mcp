@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { createTestHarness } from '@chrischall/mcp-utils/test';
+import {
+  createTestHarness,
+  expectMintHintContract,
+  mintHintReport,
+  type ListedTool,
+} from '@chrischall/mcp-utils/test';
 import { servedTools } from './served-tools.js';
 import { registerChangesTools } from '../src/tools/changes.js';
 import { DAY, fakeChatsvc, messagesFrom, pinClock, rawConv, rawMsg } from './tools/fake-chatsvc.js';
@@ -7,19 +12,9 @@ import { DAY, fakeChatsvc, messagesFrom, pinClock, rawConv, rawMsg } from './too
 /**
  * Context-group hints (`_meta.mint`, mcp-host spec 2026-11-03 D4), read off the
  * SERVED `tools/list` — what a host sees — so a new tool cannot skip the
- * decision.
+ * decision. The contract rules are mcp-utils' `expectMintHintContract`; the
+ * intent table below is this server's decision.
  */
-type Listed = {
-  name: string;
-  annotations?: { readOnlyHint?: boolean };
-  inputSchema: { properties?: Record<string, { enum?: unknown[] }> };
-  _meta?: { mint?: Record<string, unknown> };
-};
-
-const DOMAINS = ['school', 'home', 'work', 'family', 'health', 'money', 'travel', 'food'];
-const INTENTS = ['whats-new', 'whats-due', 'whats-on', 'lookup', 'turn-on-off', 'send', 'change', 'other'];
-const KEYS = ['domain', 'intent', 'canonical', 'subject', 'when', 'aliases'];
-const CANONICAL_INTENTS = ['whats-new', 'whats-due', 'whats-on'];
 
 /** The intent every tool declares — this table is the assertion. */
 const EXPECTED_INTENT: Record<string, string> = {
@@ -50,8 +45,8 @@ const EXPECTED_INTENT: Record<string, string> = {
   teams_token_status: 'other',
 };
 
-const served = async () => (await servedTools()) as unknown as Listed[];
-const mint = (t: Listed) => t._meta?.mint as Record<string, unknown> | undefined;
+const served = servedTools;
+const mint = (t: ListedTool) => t._meta?.mint as Record<string, unknown> | undefined;
 
 describe('_meta.mint on tools/list', () => {
   it('routes "transcript" to the meeting-transcript tool, not the chat export', async () => {
@@ -60,63 +55,30 @@ describe('_meta.mint on tools/list', () => {
     expect(owners).toEqual(['teams_get_transcript']);
   });
 
-  it('hints every served tool except the healthcheck, which joins no group', async () => {
-    const tools = await served();
-    const unhinted = tools.filter((t) => mint(t) === undefined).map((t) => t.name);
-    expect(unhinted).toEqual(['teams_healthcheck']);
-    expect(tools.filter((t) => mint(t) !== undefined).map((t) => t.name).sort()).toEqual(Object.keys(EXPECTED_INTENT).sort());
+  it('meets the host contract: domain work on every tool but the healthcheck, shapes, aliases, one canonical per intent', async () => {
+    expectMintHintContract(await served(), { prefix: 'teams', domain: 'work' });
   });
 
-  it.each(Object.entries(EXPECTED_INTENT))('%s declares domain work and intent %s', async (name, intent) => {
-    const tool = (await served()).find((t) => t.name === name)!;
-    expect(mint(tool)?.domain).toBe('work');
-    expect(mint(tool)?.intent).toBe(intent);
+  it('declares the intent in EXPECTED_INTENT for every tool', async () => {
+    const byIntent: Record<string, string[]> = {};
+    for (const [name, intent] of Object.entries(EXPECTED_INTENT)) (byIntent[intent] ??= []).push(name);
+    const sorted = (r: Record<string, string[]>) =>
+      Object.fromEntries(
+        Object.entries(r)
+          .map(([k, v]): [string, string[]] => [k, [...v].sort()])
+          .sort(([x], [y]) => x.localeCompare(y)),
+      );
+    expect(sorted(mintHintReport(await served(), { prefix: 'teams' }).byIntent)).toEqual(sorted(byIntent));
   });
 
-  it('every hint is shaped per the host contract', async () => {
-    for (const t of await served()) {
-      const m = mint(t);
-      if (m === undefined) continue;
-      const props = t.inputSchema.properties ?? {};
-      expect(Object.keys(m).filter((k) => !KEYS.includes(k)), t.name).toEqual([]);
-      expect(DOMAINS, t.name).toContain(m.domain);
-      expect(INTENTS, t.name).toContain(m.intent);
-      if ('canonical' in m) expect(m.canonical, t.name).toBe(true);
-      if ('subject' in m) expect(props, t.name).toHaveProperty(m.subject as string);
-      if ('when' in m) {
-        const when = m.when as Record<string, string>;
-        expect(Object.keys(when).sort(), t.name).toEqual(['end', 'start']);
-        expect(props, t.name).toHaveProperty(when.start);
-        expect(props, t.name).toHaveProperty(when.end);
-      }
-      if ('aliases' in m) {
-        const aliases = m.aliases as string[];
-        expect(aliases.length, t.name).toBeGreaterThan(0);
-        expect(aliases.length, t.name).toBeLessThanOrEqual(8);
-        for (const a of aliases) {
-          expect(a.length, t.name).toBeLessThanOrEqual(40);
-          expect(a, t.name).toBe(a.toLowerCase());
-          expect(a, t.name).not.toMatch(/^teams_/);
-        }
-      }
-    }
-  });
-
-  it('marks canonical only read-only what\'s-new/due/on reads, at most one per intent', async () => {
-    const canonical = (await served()).filter((t) => mint(t)?.canonical === true);
-    for (const t of canonical) {
-      expect(t.annotations?.readOnlyHint, t.name).toBe(true);
-      expect(CANONICAL_INTENTS, t.name).toContain(mint(t)?.intent);
-    }
-    for (const intent of CANONICAL_INTENTS) {
-      expect(canonical.filter((t) => mint(t)?.intent === intent).length, intent).toBeLessThanOrEqual(1);
-    }
-    expect(canonical.map((t) => [t.name, mint(t)?.intent])).toEqual([['teams_list_changed_conversations', 'whats-new']]);
+  it('marks exactly the changed-conversations read canonical (for whats-new)', async () => {
+    expect(mintHintReport(await served(), { prefix: 'teams' }).canonical).toEqual(['teams_list_changed_conversations']);
   });
 
   it('every canonical read accepts view: brief', async () => {
     for (const t of (await served()).filter((x) => mint(x)?.canonical === true)) {
-      expect(t.inputSchema.properties?.view?.enum, t.name).toContain('brief');
+      const view = t.inputSchema?.properties?.view as { enum?: unknown[] } | undefined;
+      expect(view?.enum, t.name).toContain('brief');
     }
   });
 

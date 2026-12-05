@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createTestHarness, parseToolResult } from '@chrischall/mcp-utils/test';
+import { createTestHarness, fakeJwt, parseToolResult } from '@chrischall/mcp-utils/test';
 import { registerTokenStatusTool } from '../../src/tools/token-status.js';
 import { ChatServiceClient } from '../../src/chatsvc.js';
 import { SubstrateClient } from '../../src/substrate.js';
@@ -7,11 +7,10 @@ import { resetCaptureOutcomes } from '../../src/capture-feedback.js';
 
 /** A JWT carrying `exp`; opaque filler, never a real token. */
 function jwt(secondsFromNow: number): string {
-  const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  return `${b64({ alg: 'none' })}.${b64({
-    exp: Math.floor(Date.now() / 1000) + secondsFromNow,
-    oid: '00000000-0000-0000-0000-0000000000a1',
-  })}.signature-part-that-must-never-be-echoed`;
+  return fakeJwt(
+    { exp: Math.floor(Date.now() / 1000) + secondsFromNow, oid: '00000000-0000-0000-0000-0000000000a1' },
+    { signature: 'signature-part-that-must-never-be-echoed' },
+  );
 }
 
 const ENV = { TEAMS_TOKEN_CACHE: 'false' } as NodeJS.ProcessEnv;

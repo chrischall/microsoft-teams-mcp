@@ -15,11 +15,11 @@ import {
   buildSuggestionsBody,
   parseSuggestionsResponse,
 } from '../src/substrate.js';
+import { fakeJwt } from '@chrischall/mcp-utils/test';
 
 /** A JWT carrying `exp`; opaque filler, never a real token. */
 function jwt(secondsFromNow = 3000): string {
-  const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  return `${b64({ alg: 'none' })}.${b64({ exp: Math.floor(Date.now() / 1000) + secondsFromNow })}.x`;
+  return fakeJwt({ exp: Math.floor(Date.now() / 1000) + secondsFromNow });
 }
 
 /** Cache off, so no test touches the developer's real `~/.microsoft-teams-mcp`. */

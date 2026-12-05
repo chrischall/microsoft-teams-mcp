@@ -1,14 +1,16 @@
 import { describe, it, expect } from 'vitest';
+import { annotationProblems } from '@chrischall/mcp-utils/test';
 import { servedTools } from './served-tools.js';
 
 /**
  * The fleet annotation invariants, read off the SERVED `tools/list` rather
  * than a hand-kept list, so a new tool cannot slip past them.
  *
- * `destructiveHint` DEFAULTS TO TRUE whenever `readOnlyHint` is not true, so
- * a write that forgets to declare it is published as destructive and nothing
- * fails — a considered `false` and a forgotten one look identical. Every
- * write must therefore choose. The writes (send, react, mark read — and the
+ * The generic rules are mcp-utils' `annotationProblems`. `destructiveHint`
+ * DEFAULTS TO TRUE whenever `readOnlyHint` is not true, so a write that forgets
+ * to declare it is published as destructive and nothing fails — a considered
+ * `false` and a forgotten one look identical. Every write must therefore
+ * choose. The writes (send, react, mark read — and the
  * two reads whose opt-in mark_read moves the read marker) are pinned below to
  * the exact hints they settled on; everything else must stay a read.
  */
@@ -17,23 +19,13 @@ describe('every tool declares what it does', () => {
     expect(await servedTools()).toHaveLength(26);
   });
 
-  it('sets an explicit boolean readOnlyHint and openWorldHint on all of them', async () => {
-    const missing = (await servedTools())
-      .filter((t) => typeof t.annotations?.readOnlyHint !== 'boolean' || typeof t.annotations?.openWorldHint !== 'boolean')
-      .map((t) => t.name);
-    expect(missing).toEqual([]);
+  it('passes the fleet annotation rules (explicit booleans; every write declares destructiveHint; no destructive or non-idempotent read)', async () => {
+    expect(annotationProblems(await servedTools())).toEqual([]);
   });
 
   it('marks every tool open-world (each one reads live Teams data)', async () => {
     const closed = (await servedTools()).filter((t) => t.annotations?.openWorldHint !== true).map((t) => t.name);
     expect(closed).toEqual([]);
-  });
-
-  it('sets an explicit boolean destructiveHint on every write', async () => {
-    const undeclared = (await servedTools())
-      .filter((t) => t.annotations?.readOnlyHint !== true && typeof t.annotations?.destructiveHint !== 'boolean')
-      .map((t) => t.name);
-    expect(undeclared).toEqual([]);
   });
 
   it('keeps every tool but the writes read-only', async () => {
@@ -126,15 +118,8 @@ describe('every tool declares what it does', () => {
   it('gates every write behind a confirmToken', async () => {
     const ungated = (await servedTools())
       .filter((t) => t.annotations?.readOnlyHint !== true)
-      .filter((t) => !Object.hasOwn((t.inputSchema.properties ?? {}) as object, 'confirmToken'))
+      .filter((t) => !Object.hasOwn((t.inputSchema?.properties ?? {}) as object, 'confirmToken'))
       .map((t) => t.name);
     expect(ungated).toEqual([]);
-  });
-
-  it('never lets a read claim to be destructive', async () => {
-    const contradictory = (await servedTools())
-      .filter((t) => t.annotations?.readOnlyHint === true && t.annotations?.destructiveHint === true)
-      .map((t) => t.name);
-    expect(contradictory).toEqual([]);
   });
 });
