@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.16.0...v0.16.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* adopt mcp-utils 3.13 shared kit (brief view, mint hints, bridge port) ([#173](https://github.com/chrischall/microsoft-teams-mcp/issues/173)) ([f4f5f8a](https://github.com/chrischall/microsoft-teams-mcp/commit/f4f5f8a5493ec7776569f0bffbd02a9c9ab90f1b))
+
 ## [0.16.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.15.2...v0.16.0) (2026-12-04)
 
 
