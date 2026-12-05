@@ -41,13 +41,14 @@ import { PACKAGE_NAME, VERSION } from './version.js';
 export { stripBearer } from '@chrischall/mcp-utils/fetchproxy';
 
 /**
- * fetchproxy concentrator port — one for the whole fleet. `TEAMS_WS_PORT`
- * overrides it for local development and for a hosted bridged registration
- * (where mcp-host names this variable in `bridgePortEnv`).
+ * fetchproxy concentrator port override. `TEAMS_WS_PORT` overrides it for
+ * local development and for a hosted bridged registration (where mcp-host
+ * names this variable in `bridgePortEnv`). Unset, it is `undefined`, so
+ * `@fetchproxy/server` applies its own `FETCHPROXY_WS_PORT ?? 37149` default
+ * (the fleet-wide shared port) instead of this server pinning the literal.
  */
-const DEFAULT_WS_PORT = 37_149;
-export function getWsPort(): number {
-  return readPortEnv('TEAMS_WS_PORT', DEFAULT_WS_PORT);
+export function getWsPort(): number | undefined {
+  return readPortEnv('TEAMS_WS_PORT');
 }
 
 /**

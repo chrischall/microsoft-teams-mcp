@@ -122,8 +122,10 @@ describe('publish scaffold', () => {
  * (.env.example / README): the bridge port, and the chat-service token's
  * source, cache, capture deadline and API base. `FETCHPROXY_WS_HOST` and
  * `FETCHPROXY_IDENTITY_DIR` are read by the bundled `@fetchproxy/server`
- * because this server never passes `host` / `identityDir`. It always passes
- * `port`, so `FETCHPROXY_WS_PORT` is NOT honoured and is not declared. The
+ * because this server never passes `host` / `identityDir`. It passes `port`
+ * only when `TEAMS_WS_PORT` is set, so the bundled server's own
+ * `FETCHPROXY_WS_PORT ?? 37149` default applies otherwise; `TEAMS_WS_PORT` is
+ * the one port key the install surfaces declare. The
  * `MCP_CONFIRM_*` keys are mcp-utils' `confirmWrite` settings for the two
  * write tools, as the README's confirmation table documents them.
  */
