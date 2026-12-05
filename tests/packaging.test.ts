@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { checkManifestRoster, checkPackaging, checkReleaseFiles } from '@chrischall/mcp-utils/test';
@@ -46,9 +46,17 @@ describe('publish scaffold', () => {
     expect(read('manifest.json').author.name).toBe(read('.claude-plugin/plugin.json').author.name);
   });
 
-  it('does not ship mint.yaml inside the .mcpb bundle', () => {
-    const ignore = readFileSync(join(root, '.mcpbignore'), 'utf8');
-    expect(ignore).toMatch(/^\*\.ya?ml\s*$/m);
+  /**
+   * With no .mcpbignore, mcp-publish packs an allowlist: manifest.json,
+   * package.json, the entry point (dist/bundle.js) and whatever the manifest
+   * declares. That is all this server needs, so nothing else (mint.yaml,
+   * src/, node_modules) can ride along.
+   */
+  it('packs the .mcpb from the publish allowlist, declaring no extras', () => {
+    expect(existsSync(join(root, '.mcpbignore'))).toBe(false);
+    const m = read('manifest.json');
+    expect(m.server.entry_point).toBe('dist/bundle.js');
+    expect(m._meta?.['io.github.chrischall/mcp-publish']?.mcpb_include).toBeUndefined();
   });
 });
 
