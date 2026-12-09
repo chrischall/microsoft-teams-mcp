@@ -39,7 +39,7 @@ import { mentionRanges, type MentionTarget } from '../compose.js';
 import { oneOnOnePeerMri, summariseAll } from '../model.js';
 import { normaliseName } from './people.js';
 
-export type MentionType = 'person' | 'channel' | 'team';
+export type MentionType = 'person' | 'channel' | 'team' | 'everyone';
 
 /** Where a conversation is in the user's Teams — the parts a mention check reads. */
 interface Where {
@@ -182,6 +182,10 @@ export interface MentionView {
   name?: string;
   /** People only. */
   in_conversation?: InConversation;
+  /** People only: true when the mention is the signed-in user (it notifies nobody). */
+  is_you?: true;
+  /** Everyone only: how many members the chat has, when its member list could be read. */
+  member_count?: number;
 }
 
 export interface MentionCheck {
@@ -254,7 +258,8 @@ export async function checkMentions(
   const sendersOnce = async () => (known ??= await safeSenders());
 
   const people = mentions.filter((m) => m.type === 'person');
-  const members = people.length > 0 ? await membersOf(chatsvc, target, me) : undefined;
+  const everyone = mentions.some((m) => m.type === 'everyone');
+  const members = people.length > 0 || everyone ? await membersOf(chatsvc, target, me) : undefined;
   const needNames = people.some((m) => m.name === undefined) || (people.length > 0 && target.kind === 'channel');
   const named = needNames ? await sendersOnce() : new Map<string, string>();
 
@@ -274,6 +279,8 @@ export async function checkMentions(
       mention_type: m.type,
       ...(name !== undefined ? { name } : {}),
       ...(in_conversation !== undefined ? { in_conversation } : {}),
+      ...(m.type === 'person' && mri.toLowerCase() === me.toLowerCase() ? { is_you: true as const } : {}),
+      ...(m.type === 'everyone' && members !== undefined ? { member_count: members.size } : {}),
     };
   });
 
@@ -286,7 +293,13 @@ export async function checkMentions(
           'not in the conversation to see it. Check that this is the right person.',
       );
     }
-    if (v.mention_type !== 'person') {
+    if (v.is_you) {
+      notes.push(
+        `The mention of ${shown} is you (${v.mri}): mentioning yourself notifies nobody. ` +
+          'If you meant someone else, give their name or MRI as person; for the whole chat use person "everyone".',
+      );
+    }
+    if (v.mention_type === 'channel' || v.mention_type === 'team') {
       const here = scope?.channel?.id.toLowerCase() === v.mri.toLowerCase() || scope?.team?.id.toLowerCase() === v.mri.toLowerCase();
       if (!here) {
         notes.push(
@@ -321,7 +334,15 @@ export async function checkMentions(
         views
           .map((v) => {
             const tag =
-              v.mention_type !== 'person' ? ` (${v.mention_type})` : v.in_conversation === false ? ' (not in this conversation)' : '';
+              v.mention_type === 'everyone'
+                ? ` (whole chat${v.member_count !== undefined ? `, ${v.member_count} members` : ''})`
+                : v.mention_type !== 'person'
+                  ? ` (${v.mention_type})`
+                  : v.is_you
+                    ? ' (this is you)'
+                    : v.in_conversation === false
+                      ? ' (not in this conversation)'
+                      : '';
             return `${JSON.stringify(v.name ?? v.name_in_text)}${tag}`;
           })
           .join(', ');
