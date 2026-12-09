@@ -430,7 +430,7 @@ describe('teams_search_messages via Substrate', () => {
       message: { id: String(NOW - 1 * MIN), time: new Date(NOW - 1 * MIN).toISOString(), sender: 'Me Myself', text: 'use <b> literally', excerpt: true },
     });
     expect(hits[1]).toEqual({
-      conversation: { id: CHANNEL, title: 'Design', kind: 'channel', team: 'Platform Team' },
+      conversation: { id: CHANNEL, title: 'Design', kind: 'channel', team: 'Platform Team', teamName: 'Platform Team', teamId: expect.any(String), channelName: 'Design' },
       message: {
         id: String(NOW - 3 * DAY),
         time: new Date(NOW - 3 * DAY).toISOString(),

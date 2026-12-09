@@ -207,7 +207,9 @@ describe('teams_send_message — confirm gate', () => {
     expect(payload(data)).toEqual({
       status: 'sent',
       conversation: { id: GROUP, title: 'Project Falcon', kind: 'group' },
+      conversation_id: GROUP,
       message_id: String(T0 + 10 * MIN),
+      time: new Date(T0 + 10 * MIN).toISOString(),
       verified: true,
     });
   });

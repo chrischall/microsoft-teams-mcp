@@ -32,7 +32,10 @@ import { htmlToText, isDeleted, SELF_CHAT } from '../model.js';
 import { mentionsOf, sanitiseHtml } from '../rich.js';
 import { ownMessage, writeAndReadBack } from './own-message.js';
 import { wrapApiError } from './errors.js';
-import { formatParam, mentionArg, once, resolveMentions, resolveTarget, unmatchedNote } from './send.js';
+import { formatParam, headerSpacingParam, memberNames, mentionArg, once, resolveMentions, resolveTarget, tableParam, unmatchedNote } from './send.js';
+import { draftIdOf, draftNote, forgetDraft, rememberDraft, resolveDraft } from './draft.js';
+import { linkPatternsFromEnv, LINK_PATTERNS_ENV } from '../outgoing.js';
+import { actionTime, resolveTimeZone, tzArg } from './timezone.js';
 import { checkMentions, mentionScope } from './mention-check.js';
 import { recentSenders } from './people.js';
 import { untrustedField, untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
@@ -41,6 +44,9 @@ import { attachmentsParam } from '../attachments.js';
 import { attachmentResult, deliverAttachments, mergedFilesProperty, planAttachments, type AttachOptions } from './attach.js';
 
 const TOOL = 'teams_edit_message';
+
+/** The arguments that make up the new message (a confirm call with none of them is token-only). */
+const EDIT_CONTENT_KEYS = ['text', 'table', 'attachments', 'mentions', 'format', 'header_spacing'] as const;
 
 /** A quote-reply's quote block, as Teams (and `compose.quoteHtml`) put it at the start of the body. */
 const QUOTE_BLOCK = /^\s*(<blockquote\b[^>]*schema\.skype\.com\/Reply[^>]*>[\s\S]*?<\/blockquote\s*>)/i;
@@ -90,8 +96,15 @@ export function registerEditTools(
         `before retrying. conversation "${SELF_CHAT}" (or "notes" / "self") is the user's own notes self-chat — ` +
         'use it to try this tool. attachments adds files to the message as file cards (kept beside any it already has), ' +
         'uploaded and shared exactly as teams_send_message does; the edit is never made without them. ' +
+        'format "html", table and header_spacing work as in teams_send_message (header spacers are never added twice: the text ' +
+        `is re-rendered whole), ticket keys are auto-linked in markdown when ${LINK_PATTERNS_ENV} is set, and mentions accept ` +
+        'person "everyone" / "channel"; "all" is refused. The result gives time (UTC, when the edit was made), time_local (tz, ' +
+        'else TEAMS_TIME_ZONE), conversation_id and mentions_resolved. ' +
+        'An edit NEVER happens on the first call, whatever flags are passed (there is no confirm argument; confirm: true does ' +
+        'nothing): the first call returns status "confirmation-required" with the preview, a draftId and a confirmToken and ' +
+        'changes nothing. After the user approves, call again with ONLY { confirmToken } — the previewed draft is stored and applied exactly. ' +
         CONFIRM_FLOW_SENTENCE +
-        ' The preview shows the conversation, the current text, the new text and exactly what will replace it. ' +
+        ' The preview shows the conversation, the current text, the new text and the final html that will replace it. ' +
         CONFIRM_INJECTION_RULE +
         UNTRUSTED_DESCRIPTION_SUFFIX,
       annotations: toolAnnotations({ readOnly: false, destructive: true, idempotent: true, openWorld: true }),
@@ -100,23 +113,40 @@ export function registerEditTools(
         conversation: z
           .string()
           .min(1)
+          .optional()
           .describe(
             `The conversation id (or "${SELF_CHAT}" — also by the name "notes" or "self" — for the self-chat), ` +
-              "or a case-insensitive substring of the chat title, channel name, team name or an untitled chat's participant names.",
+              "or a case-insensitive substring of the chat title, channel name, team name or an untitled chat's participant names. " +
+              'Required, except when confirming with only confirmToken.',
           ),
-        message_id: z.string().min(1).describe('The message to edit — one you sent — as teams_list_messages lists it.'),
+        message_id: z.string().min(1).optional().describe('The message to edit — one you sent — as teams_list_messages lists it. Required, except when confirming with only confirmToken.'),
         text: z
           .string()
           .min(1)
-          .describe('The whole new message: plain text (newlines kept, :key: shortcodes become emoji), or Markdown with format "markdown".'),
+          .optional()
+          .describe('The whole new message: plain text (newlines kept, :key: shortcodes become emoji), or Markdown with format "markdown". Required (or table), except when confirming with only confirmToken.'),
         format: formatParam,
+        header_spacing: headerSpacingParam,
+        table: tableParam,
+        tz: tzArg,
         mentions: z.array(mentionArg).max(20).optional().describe('People to @-mention in text.'),
         attachments: attachmentsParam,
         confirmToken: confirmTokenParam,
       },
     },
-    async ({ conversation, message_id, text, format = 'text', mentions, attachments, confirmToken }, ctx) => {
+    async (input, ctx) => {
       try {
+        const args = resolveDraft(TOOL, input, EDIT_CONTENT_KEYS);
+        const { conversation, message_id, text: givenText, format = 'text', header_spacing, table, tz, mentions, attachments, confirmToken } = args;
+        if (conversation === undefined || message_id === undefined) {
+          throw new McpToolError('Pass conversation and message_id (or confirm a previewed draft with only confirmToken).', { kind: 'unknown' });
+        }
+        if (givenText === undefined && table === undefined) {
+          throw new McpToolError('Pass text (the whole new message) or a table.', { kind: 'unknown' });
+        }
+        resolveTimeZone(tz); // a bad TEAMS_TIME_ZONE fails here, before anything is changed
+        const draftId = draftIdOf(TOOL, args);
+        const text = givenText ?? '';
         const me = await chatsvc.meMri();
         const target = await resolveTarget(chatsvc, conversation, me, 'edit a message in');
         const original = await ownMessage(chatsvc, target.id, message_id, me, 'edit');
@@ -131,11 +161,17 @@ export function registerEditTools(
 
         const senders = once(() => recentSenders(chatsvc, target.id));
         const scope = await mentionScope(chatsvc, me, target, mentions ?? []);
-        const people = await resolveMentions(chatsvc, target.id, mentions ?? [], { scope, senders });
+        const people = await resolveMentions(chatsvc, target.id, mentions ?? [], {
+          scope,
+          senders,
+          members: memberNames(chatsvc, me, target),
+          target,
+        });
         const rendered = renderMessageHtml(
           text,
           people.map((p) => p.target),
           format,
+          { headerSpacing: header_spacing, linkPatterns: linkPatternsFromEnv(), table },
         );
         const content = quotePrefix(before) + rendered.html;
         // A mention span names only who it shows, so the people are compared too.
@@ -189,12 +225,20 @@ export function registerEditTools(
             ...checked.above,
             text,
             format,
+            // The final HTML as it will be stored: spacers, links and tables show here.
+            html: content,
+            draft_id: draftId,
+            confirm_note: draftNote(draftId),
             ...(people.length > 0 ? { mentions: untrustedField(checked.mentions) } : {}),
             ...(plan ? { ...plan.preview, note: 'properties.files gets the new file cards once the files are uploaded.' } : {}),
           },
           confirmToken,
         });
-        if (gate) return gate;
+        if (gate) {
+          rememberDraft(TOOL, args, gate);
+          return gate;
+        }
+        forgetDraft(confirmToken);
 
         // Confirmed: upload and share every file first; any failure throws, so
         // the edit is never made without its files.
@@ -209,7 +253,16 @@ export function registerEditTools(
           'the new text',
         );
         const files = plan ? await attachmentResult(plan, uploaded, status === 'done') : {};
-        return untrustedResult({ status: status === 'done' ? 'edited' : 'unknown', conversation: target, message_id, ...files, ...settled });
+        return untrustedResult({
+          status: status === 'done' ? 'edited' : 'unknown',
+          conversation: target,
+          conversation_id: target.id,
+          message_id,
+          ...actionTime(new Date().toISOString(), tz),
+          ...(checked.mentions.length > 0 ? { mentions_resolved: checked.mentions } : {}),
+          ...files,
+          ...settled,
+        });
       } catch (err) {
         throw wrapApiError(err, 'edit the message');
       }

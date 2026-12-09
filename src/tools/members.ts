@@ -36,6 +36,9 @@
 import { mapWithConcurrency } from '@chrischall/mcp-utils';
 import type { ChatServiceClient, RawConversation, RawMessage } from '../chatsvc.js';
 import { isUserMessage, oneOnOnePeerMri, senderMri, type ConversationKind, type ConversationSummary } from '../model.js';
+import { messageOf } from '@chrischall/mcp-utils';
+import { lookupProfiles, MAX_PROFILES } from '../profile.js';
+import type { SubstrateSearch } from '../substrate.js';
 import { wrapApiError } from './errors.js';
 import { byNameThenMri } from './titles.js';
 
@@ -56,7 +59,12 @@ export interface ChatMember {
   email?: string;
   /** The signed-in user. */
   you?: true;
+  /** A bot or app (an MRI starting `28:`), which has no directory entry. */
+  bot?: true;
 }
+
+/** True for a bot/app MRI (`28:<id>`). */
+export const isBotMri = (mri: string): boolean => mri.startsWith('28:');
 
 export type MemberList = { available: true; members: ChatMember[] } | { available: false; reason: string };
 
@@ -89,6 +97,7 @@ const member = (mri: string, me: string, role?: string): ChatMember => ({
   mri,
   ...(role !== undefined ? { role } : {}),
   ...(mri.toLowerCase() === me.toLowerCase() ? { you: true as const } : {}),
+  ...(isBotMri(mri) ? { bot: true as const } : {}),
 });
 
 /**
@@ -212,13 +221,68 @@ export function participantFields(list: MemberList, fallback?: readonly string[]
   }
   const others = sortMembers(list.members.filter((m) => !m.you));
   const named = others.filter((m) => m.name !== undefined).map((m) => m.name as string);
-  const unnamed = others.length - named.length;
+  const unnamed = others.filter((m) => m.name === undefined && m.bot !== true).length;
   return {
     participants: named,
     participants_available: true,
     participants_source: 'members',
     member_count: list.members.length,
     ...(unnamed > 0 ? { participants_unnamed: unnamed } : {}),
+  };
+}
+
+type Directory = Pick<SubstrateSearch, 'suggestPeople'>;
+
+/** Directory answers by directory client, then lower-cased MRI: a person is asked for once. */
+/** Per directory client: each asked MRI's answer, or null when the directory had no such person. */
+const directoryCache = new WeakMap<object, Map<string, { name: string; email?: string } | null>>();
+
+/**
+ * `list` with its unnamed members (bots excepted: they have no directory entry)
+ * named from the directory, up to {@link MAX_PROFILES} per call, the answers
+ * cached per directory client. With `wantEmail`, a member with no email is
+ * asked for too. Never throws: a directory that cannot be searched (no token
+ * captured) leaves the list as it was and says why in `error`.
+ */
+export async function nameFromDirectory(
+  list: MemberList,
+  directory: Directory | undefined,
+  { wantEmail = false }: { wantEmail?: boolean } = {},
+): Promise<{ list: MemberList; error?: string }> {
+  if (!list.available || directory === undefined) return { list };
+  let cache = directoryCache.get(directory);
+  if (cache === undefined) directoryCache.set(directory, (cache = new Map()));
+  const known = cache;
+  const needs = (m: ChatMember) => !m.you && m.bot !== true && (m.name === undefined || (wantEmail && m.email === undefined));
+  const ask = list.members.filter((m) => needs(m) && !known.has(m.mri.toLowerCase())).slice(0, MAX_PROFILES);
+  let error: string | undefined;
+  if (ask.length > 0) {
+    try {
+      // Never forced: this runs on ordinary reads, so with no Substrate token it
+      // must fail fast inside the capture cooldown, not wait a capture window.
+      const found = await lookupProfiles(ask.map((m) => m.mri), directory, { force: false });
+      for (const r of found) {
+        if (r.status === 'found') known.set(r.profile.mri.toLowerCase(), { name: r.profile.displayName, ...(r.profile.email !== undefined ? { email: r.profile.email } : {}) });
+      }
+      // A person the directory answered for without a match is not asked again.
+      found.forEach((r, i) => {
+        const key = ask[i].mri.toLowerCase();
+        if (r.status !== 'error' && !known.has(key)) known.set(key, null);
+      });
+    } catch (err) {
+      error = messageOf(err);
+    }
+  }
+  return {
+    list: {
+      available: true,
+      members: list.members.map((m) => {
+        const hit = needs(m) ? known.get(m.mri.toLowerCase()) : undefined;
+        if (hit === undefined || hit === null) return m;
+        return { ...m, name: m.name ?? hit.name, ...(hit.email !== undefined ? { email: hit.email } : {}) };
+      }),
+    },
+    ...(error !== undefined ? { error } : {}),
   };
 }
 

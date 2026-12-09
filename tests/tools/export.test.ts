@@ -190,7 +190,7 @@ describe('teams_export_messages to disk (JSONL)', () => {
     const out = payload(data!);
     expect(out.files).toHaveLength(1);
     const [header, ...records] = lines(out.files[0].path);
-    expect(header._export.conversation).toEqual({ id: CHANNEL, kind: 'channel', title: 'Design', team: 'Example Team' });
+    expect(header._export.conversation).toEqual({ id: CHANNEL, kind: 'channel', title: 'Design', team: 'Example Team', teamName: 'Example Team', teamId: expect.any(String), channelName: 'Design' });
     expect(records.map((r) => [r.text, r.replyTo])).toEqual([
       ['root post', undefined],
       ['a reply', String(T0)],

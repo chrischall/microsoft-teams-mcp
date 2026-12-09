@@ -1,4 +1,5 @@
 // teams_list_messages's output-size modes (format) and multi-conversation reads.
+import { messageWebUrl } from '../../src/tools/message-link.js';
 import { describe, it, expect, vi } from 'vitest';
 import { createTestHarness, parseToolResult } from '@chrischall/mcp-utils/test';
 import { McpToolError } from '@chrischall/mcp-utils';
@@ -74,10 +75,10 @@ describe('teams_list_messages format', () => {
 
     expect(data?.conversation).toEqual({ id: GROUP, kind: 'group', title: 'Project Falcon' });
     expect(data?.messages).toEqual([
-      { id: String(T0 + 1 * MIN), time: new Date(T0 + 1 * MIN).toISOString(), sender: 'Example Person', text: 'first' },
-      { id: String(T0 + 2 * MIN), time: new Date(T0 + 2 * MIN).toISOString(), sender: 'Me Myself', text: 'second' },
-      { id: String(T0 + 3 * MIN), time: new Date(T0 + 3 * MIN).toISOString(), sender: 'Example Person', text: 'third' },
-      { id: String(T0 + 4 * MIN), time: new Date(T0 + 4 * MIN).toISOString(), sender: 'Example Person', text: 'fourth' },
+      { id: String(T0 + 1 * MIN), time: new Date(T0 + 1 * MIN).toISOString(), sender: 'Example Person', text: 'first', webUrl: messageWebUrl(GROUP, String(T0 + 1 * MIN)) },
+      { id: String(T0 + 2 * MIN), time: new Date(T0 + 2 * MIN).toISOString(), sender: 'Me Myself', text: 'second', webUrl: messageWebUrl(GROUP, String(T0 + 2 * MIN)) },
+      { id: String(T0 + 3 * MIN), time: new Date(T0 + 3 * MIN).toISOString(), sender: 'Example Person', text: 'third', webUrl: messageWebUrl(GROUP, String(T0 + 3 * MIN)) },
+      { id: String(T0 + 4 * MIN), time: new Date(T0 + 4 * MIN).toISOString(), sender: 'Example Person', text: 'fourth', webUrl: messageWebUrl(GROUP, String(T0 + 4 * MIN)) },
     ]);
     // Everything else a read reports is unchanged.
     expect(data?.unread_count).toBe(2);
@@ -94,10 +95,10 @@ describe('teams_list_messages format', () => {
   it('compact groups a channel into threads of compact posts', async () => {
     const { data } = await call(chatsvcWith(), { conversation: CHANNEL, format: 'compact' });
 
-    expect(data?.conversation).toEqual({ id: CHANNEL, kind: 'channel', title: 'Design', team: 'Platform Team' });
+    expect(data?.conversation).toEqual({ id: CHANNEL, kind: 'channel', title: 'Design', team: 'Platform Team', teamName: 'Platform Team', teamId: expect.any(String), channelName: 'Design' });
     const threads = data?.threads as { root: Record<string, unknown>; replies: Record<string, unknown>[] }[];
     expect(threads.map((t) => t.root.text ?? 'missing')).toEqual(['old root', 'new post']);
-    expect(Object.keys(threads[1].replies[0]).sort()).toEqual(['id', 'sender', 'text', 'time']);
+    expect(Object.keys(threads[1].replies[0]).sort()).toEqual(['id', 'sender', 'text', 'time', 'webUrl']);
   });
 
   it('summary: no messages, just counts and the newest time', async () => {

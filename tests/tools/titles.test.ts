@@ -334,7 +334,7 @@ describe('nameConversations', () => {
     const names = await nameConversations(chatsvc, [GROUPS[0], '19:titled@thread.v2', CHANNEL, DM, '19:unknown@thread.v2']);
     expect(names.get(GROUPS[0])).toEqual({ id: GROUPS[0], kind: 'group', title: 'Group chat: Ann; Cy', participants: ['Ann', 'Cy'] });
     expect(names.get('19:titled@thread.v2')).toEqual({ id: '19:titled@thread.v2', kind: 'group', title: 'Falcon' });
-    expect(names.get(CHANNEL)).toEqual({ id: CHANNEL, kind: 'channel', title: 'Releases', team: 'Design Team' });
+    expect(names.get(CHANNEL)).toEqual({ id: CHANNEL, kind: 'channel', title: 'Releases', team: 'Design Team', teamName: 'Design Team', teamId: expect.any(String), channelName: 'Releases' });
     expect(names.get(DM)).toEqual({ id: DM, kind: 'oneOnOne', title: 'Rivera, Sam', participants: ['Rivera, Sam'] });
     expect(names.has('19:unknown@thread.v2')).toBe(false);
     // Only the chats asked about that need a name are read.

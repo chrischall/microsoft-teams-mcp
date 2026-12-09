@@ -6,6 +6,7 @@
  */
 import { z } from 'zod';
 import { isValidTimeZone, McpToolError, readEnvVar } from '@chrischall/mcp-utils';
+import { localIsoTime } from '../model.js';
 
 export const TIME_ZONE_ENV = 'TEAMS_TIME_ZONE';
 
@@ -39,4 +40,15 @@ export function resolveTimeZone(tz: string | undefined, env: NodeJS.ProcessEnv =
     });
   }
   return fromEnv;
+}
+
+/**
+ * When a write happened: `time` (UTC, ISO 8601) and, when a time zone is set
+ * (`tz`, else `TEAMS_TIME_ZONE`), `time_local` — the same instant there with its offset.
+ */
+export function actionTime(iso: string, tz: string | undefined): { time: string; time_local?: string } {
+  const time = new Date(iso).toISOString();
+  const zone = resolveTimeZone(tz);
+  const local = zone !== undefined ? localIsoTime(time, zone) : undefined;
+  return { time, ...(local !== undefined ? { time_local: local } : {}) };
 }

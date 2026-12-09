@@ -315,6 +315,7 @@ Everything is optional — by default the token is captured from your browser.
 | `TEAMS_MCPS_REGION` | The region in the meeting-recap API path (`teams.cloud.microsoft/api/mcps/<region>`). Defaults to `us`. |
 | `TEAMS_SUBSTRATE_TOKEN_FILE` | Where the captured Substrate search token is cached. Defaults to `~/.microsoft-teams-mcp/substrate-token.json`. `TEAMS_TOKEN_CACHE=false` keeps it in memory too. |
 | `TEAMS_SHAREPOINT_TOKEN_FILE` | Where the captured SharePoint token (one for every SharePoint host, used to download shared files) is cached. Defaults to `~/.microsoft-teams-mcp/sharepoint-tokens.json`. `TEAMS_TOKEN_CACHE=false` keeps them in memory too. |
+| `TEAMS_LINK_PATTERNS` | Auto-link ticket keys in `format: "markdown"` messages. A JSON array of `{"pattern": "<regex>", "url": "<URL>"}` entries, where `$0` (and `$1`…) in the URL is the match (URL-encoded) — e.g. `[{"pattern":"(DATA\|MSC)-[0-9]+","url":"https://example.atlassian.net/browse/$0"}]`. A key becomes `[KEY](url)` outside code spans, code blocks, existing links and URLs, and not inside a longer word; the preview's `html` shows it. Unset means off; a malformed value is an error naming it. |
 | `TEAMS_TIME_ZONE` | Default IANA time zone (e.g. `America/New_York`) for the `tz` argument of `teams_list_messages` and `teams_list_unread_messages`: each message then carries `time_local` (ISO 8601 with offset) next to its UTC `time`. Unset means no `time_local` unless `tz` is passed; a name `Intl` does not know is reported as an error. |
 | `TEAMS_OUTPUT_DIR` | Folder `teams_export_messages` (and `teams_get_transcript` with `save`, and `teams_get_attachment` with `save`, for a file over 10 MiB, or for the original of a converted PDF, workbook or deck) writes into (each export gets its own timestamped subfolder). Defaults to `~/Downloads/microsoft-teams-mcp`. When set, a per-call `dest` must lie inside it; when unset, `dest` must be under `~/Downloads`, `~/Documents` or `~/Desktop`. |
 | `TEAMS_EXPORT_DIRS` | Extra folders (separated by ':' on macOS/Linux, ';' on Windows) that a per-call dest of teams_export_messages / teams_get_attachment (save) may be inside, beside the defaults. Unset TEAMS_OUTPUT_DIR also allows the OS temp folder and any git checkout or worktree under your home folder (never a hidden folder inside one, and a checkout inside a hidden folder only when it is a linked worktree). |
@@ -411,7 +412,18 @@ Everything is optional — by default the token is captured from your browser.
   `teams_list_conversations`) and
   `limit` (default 50, max 500).
 - `teams_list_messages` — read any chat or channel by id or name,
-  oldest first. In full format its `conversation` says who is in it, as a
+  oldest first. Every message carries `webUrl`
+  (`https://teams.microsoft.com/l/message/<conversationId>/<messageId>`) and a
+  thread reply `replyToId`; a pasted message link (with or without its
+  `?context=…`) is accepted as `conversation` and the result adds
+  `linked_message_id`. `kind` (`oneOnOne`, `group`, `channel`, `meeting`) narrows
+  a name to that kind of conversation and `pick: "mostRecent"` reads the newest
+  match instead of returning candidates. Deleted messages are flagged
+  `deleted: true` (with `deletedAt`); those with no text are left out unless
+  `include_deleted: true` (`deleted_hidden` counts them). A channel's
+  conversation, and every `errors` entry, carries `teamName`, `teamId` and
+  `channelName`, and `matched_by` where a name matched, so two channels called
+  General can be told apart. In full format its `conversation` says who is in it, as a
   `teams_list_conversations` row does (`participants`,
   `participants_available`, `member_count`, `participants_unnamed`, or
   `participants_reason` — a channel's members are its team's roster, which
@@ -754,13 +766,16 @@ Everything is optional — by default the token is captured from your browser.
   [Substrate search](#substrate-search)). Read-only.
 - `teams_get_chat_members` — who is in one chat (a group chat, titled or not,
   a meeting chat or a 1:1), from its own member list: `members` (`mri`,
-  `role`, `name` when known, `email` with `resolve_names`, `you` for you),
+  `role`, `name`, `email` when the directory gives one, `you` for you, `bot: true`
+  for a bot or app MRI `28:…`),
   `member_count`, `participants` and `participants_unnamed`. `person` (one or
   up to 20 MRIs, emails or names) checks who is in it before you @-mention
   them: each check is `in_chat: true` (with the matching members), `false`, or
   `"unknown"` with a hint when a member has no known name — never a guessed
-  `false`. `resolve_names: true` asks the directory for unnamed members (up to
-  50; needs the Substrate search token, as `teams_get_profile` does). A
+  `false`. Unnamed members are looked up in the directory by default (up to
+  50, batched and cached; `resolve_names: false` skips it; needs the Substrate
+  search token, as `teams_get_profile` does — without it they stay unnamed and
+  `directory_error` says why). A
   channel answers `participants_available: false` with `participants_reason`.
   The send preview already warns when a mention's person is not a member of
   the chat (`mention_notes`, `in_conversation: false`). Read-only.
@@ -878,7 +893,42 @@ Everything is optional — by default the token is captured from your browser.
   (http, https and mailto only), blank-line paragraphs and line breaks;
   emoji and mentions work as in plain text. Anything else — raw HTML,
   headings, quotes, images — is escaped and shown as written. The preview's
-  `willSend.content` is the exact HTML that will be posted.
+  `willSend.content` is the exact HTML that will be posted, and the preview's
+  `html` shows it too.
+  - **Header spacing** (markdown): Teams draws paragraphs tightly, so a
+    bold-only header line after other content gets an empty `<p>&nbsp;</p>`
+    above it — never at the very top, never twice (an edit re-renders the
+    whole text). `header_spacing: false` turns it off. A paragraph holding
+    only U+00A0 is kept as a blank gap.
+  - **`format: "html"`** sends a sanitised subset: `table`, `thead`, `tbody`,
+    `tr`, `th`, `td`, `a` (`href` http/https/mailto), `strong`, `em`, `br`,
+    `p`, `ul`, `ol`, `li`; the `colspan` attribute; and `style` limited to
+    `color` and `background-color`. Everything else (scripts, images,
+    handlers, other styles) is dropped; mentions are not available in html.
+  - **`table`** (any format) appends a real `<table>` with a `<th>` header row:
+    `{ headers: string[], rows: (string | { text, href?, color? })[][],
+    colspanRows?: { afterRow, text, color? }[] }`; a `colspanRows` row is one
+    cell spanning every column (e.g. a cut line). `text` may then be left out.
+  - **Ticket keys** are linked in markdown from `TEAMS_LINK_PATTERNS`
+    (default off), outside code and existing links; see the env table.
+  - **Confirming**: there is no `confirm` argument — `confirm: true` does
+    nothing. The first call of every write returns `confirmation-required`
+    and sends nothing. `teams_send_message` and `teams_edit_message` keep the
+    previewed draft server-side (the preview shows its `draft_id`), so the
+    confirm call can be just `{ confirmToken }` — the message sent is exactly
+    the one previewed. (Drafts live as long as the token, are single use, and
+    do not survive a restart.)
+  - **Results** of send, edit and delete carry `time` (UTC), `time_local`
+    (`tz`, else `TEAMS_TIME_ZONE`) and `conversation_id`; send and edit also
+    return `mentions_resolved`.
+  - **Everyone / channel**: a mention's `person` may be `"everyone"` (the
+    whole group or meeting chat — the stored mention's `mri` is the
+    conversation id, shown as `Everyone`; the preview says
+    `"Everyone" (whole chat, N members)`) or `"channel"` (the channel posted
+    to). `"all"` is refused rather than matching a sender's name. A mention
+    that resolves to you is flagged in the preview (`mention_notes`,
+    `is_you`). A chat member who has not posted is found by name through the
+    chat's member list (names the MCP knows: recent senders, your 1:1s).
   Nothing is quoted by default. `reply_to` posts into a channel post's
   thread — it must be a root post in that channel, not a reply. In a chat,
   `reply_to` and `quote` are the same thing: both quote-reply that message.

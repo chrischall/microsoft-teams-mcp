@@ -93,6 +93,14 @@ env:
     help: >-
       Path to the cached token file. Defaults to
       ~/.microsoft-teams-mcp/token.json.
+  - name: TEAMS_LINK_PATTERNS
+    required: false
+    help: >-
+      Auto-link ticket keys in markdown messages. A JSON array of
+      {"pattern": "<regex>", "url": "<URL; $0 is the match>"}, for example
+      [{"pattern":"(DATA|MSC)-[0-9]+","url":"https://example.atlassian.net/browse/$0"}].
+      Applied outside code spans and existing links; shown in the preview.
+      Unset means off.
   - name: TEAMS_TIME_ZONE
     required: false
     help: >-
