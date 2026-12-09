@@ -18,7 +18,7 @@
  * the destination is inside, and hands it a view of the environment whose
  * `TEAMS_OUTPUT_DIR` is that root.
  */
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { expandPath, McpToolError, readEnvVar } from '@chrischall/mcp-utils';
@@ -50,12 +50,28 @@ function inside(path: string, root: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-/** The checkout (the folder holding `.git`) a path is in, under the home folder, if any. */
+/** Whether a relative path has a hidden (dot) segment. */
+function hasHiddenSegment(rel: string): boolean {
+  return rel.split(/[\\/]/).some((seg) => seg.startsWith('.') && seg !== '.' && seg !== '..');
+}
+
+/**
+ * The checkout (the folder holding `.git`) a path is in, under the home folder,
+ * if any. A saved file is named by its sender, so hidden folders are refused:
+ * none below the checkout root (`.git/hooks`, `.claude`, `.github/workflows`),
+ * and a checkout inside a hidden folder only when it is a linked worktree
+ * (`.git` is a file) — agent worktrees live there, dotfile clones
+ * (`~/.oh-my-zsh`, `~/.config/nvim`) do too and are not a place to drop files.
+ */
 function gitCheckoutRoot(path: string): string | undefined {
   const home = realish(homedir());
   if (!inside(path, home) || path === home) return undefined;
   for (let dir = path; dir !== home && dir !== dirname(dir); dir = dirname(dir)) {
-    if (existsSync(join(dir, '.git'))) return dir;
+    const git = join(dir, '.git');
+    if (!existsSync(git)) continue;
+    if (hasHiddenSegment(relative(dir, path))) return undefined;
+    if (hasHiddenSegment(relative(home, dir)) && !statSync(git).isFile()) return undefined;
+    return dir;
   }
   return undefined;
 }
@@ -113,7 +129,7 @@ export function resolveDestDir(dest: string, env: NodeJS.ProcessEnv = process.en
     throw new McpToolError('The destination is outside the directories files may be saved to.', {
       hint:
         `Use a folder under ${OUTPUT_ENV} if set, otherwise under ~/Downloads, ~/Documents, ~/Desktop, the OS temp folder ` +
-        `or a git checkout / worktree under your home folder; ${EXPORT_DIRS_ENV} adds more folders.`,
+        `or a git checkout / worktree under your home folder (not a hidden folder such as .git or .claude inside it); ${EXPORT_DIRS_ENV} adds more folders.`,
     });
   }
   mkdirSync(abs, { recursive: true });

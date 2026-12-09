@@ -27,6 +27,29 @@ describe('containingExportRoot', () => {
     expect(containingExportRoot(join(wt, 'inbox', 'teams'))).toBe(realpathSync(wt));
   });
 
+  it('refuses hidden folders below a checkout root (.git/hooks, .claude, .github/workflows)', () => {
+    vi.stubEnv('TMPDIR', '/nonexistent-tmp');
+    const repo = join(homedir(), 'proj');
+    mkdirSync(join(repo, '.git', 'hooks'), { recursive: true });
+    for (const d of ['.claude', join('.github', 'workflows'), join('src', '.hidden')]) mkdirSync(join(repo, d), { recursive: true });
+    expect(containingExportRoot(join(repo, 'inbox'))).toBe(realpathSync(repo));
+    for (const d of [join('.git', 'hooks'), '.claude', join('.github', 'workflows'), join('src', '.hidden')]) {
+      expect(containingExportRoot(join(repo, d))).toBeUndefined();
+    }
+  });
+
+  it('refuses a plain clone inside a hidden folder (a dotfile checkout), but keeps worktrees there', () => {
+    vi.stubEnv('TMPDIR', '/nonexistent-tmp');
+    const dot = join(homedir(), '.oh-my-zsh');
+    mkdirSync(join(dot, '.git'), { recursive: true });
+    mkdirSync(join(dot, 'custom'), { recursive: true });
+    expect(containingExportRoot(join(dot, 'custom'))).toBeUndefined();
+    const wt = join(homedir(), 'proj2', '.claude', 'worktrees', 'agent-1');
+    mkdirSync(join(wt, 'inbox'), { recursive: true });
+    writeFileSync(join(wt, '.git'), 'gitdir: /elsewhere\n');
+    expect(containingExportRoot(join(wt, 'inbox'))).toBe(realpathSync(wt));
+  });
+
   it('refuses a home folder that is not in a checkout, and the home folder itself', () => {
     vi.stubEnv('TMPDIR', '/nonexistent-tmp');
     mkdirSync(join(homedir(), 'plain', 'dir'), { recursive: true });
