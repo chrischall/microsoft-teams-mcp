@@ -28,6 +28,7 @@ import { wrapApiError } from './errors.js';
 import { resolveTarget } from './send.js';
 import { untrustedField, untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
 import { workMeta } from './hints.js';
+import { actionTime, resolveTimeZone, tzArg } from './timezone.js';
 
 const TOOL = 'teams_delete_message';
 
@@ -45,6 +46,9 @@ export function registerDeleteTools(server: McpServer, { chatsvc }: Pick<TeamsDe
         'deleted (verified); status "unknown" means Teams did not confirm it and the read-back did not show it ' +
         `deleted — check before retrying. conversation "${SELF_CHAT}" (or "notes" / "self") is the user's own ` +
         'notes self-chat — use it to try this tool. ' +
+        'The result gives time (UTC, when it was deleted), time_local (tz, else TEAMS_TIME_ZONE) and conversation_id. ' +
+        'A delete NEVER happens on the first call, whatever flags are passed (there is no confirm argument; confirm: true ' +
+        'does nothing): the first call returns status "confirmation-required" and deletes nothing; only a repeat call carrying confirmToken does. ' +
         CONFIRM_FLOW_SENTENCE +
         ' The preview shows the conversation and the message that will be deleted. ' +
         CONFIRM_INJECTION_RULE +
@@ -60,11 +64,13 @@ export function registerDeleteTools(server: McpServer, { chatsvc }: Pick<TeamsDe
               "or a case-insensitive substring of the chat title, channel name, team name or an untitled chat's participant names.",
           ),
         message_id: z.string().min(1).describe('The message to delete — one you sent — as teams_list_messages lists it.'),
+        tz: tzArg,
         confirmToken: confirmTokenParam,
       },
     },
-    async ({ conversation, message_id, confirmToken }, ctx) => {
+    async ({ conversation, message_id, tz, confirmToken }, ctx) => {
       try {
+        resolveTimeZone(tz); // a bad TEAMS_TIME_ZONE fails here, before anything is deleted
         const me = await chatsvc.meMri();
         const target = await resolveTarget(chatsvc, conversation, me, 'delete a message in');
         const m = await ownMessage(chatsvc, target.id, message_id, me, 'delete');
@@ -100,7 +106,14 @@ export function registerDeleteTools(server: McpServer, { chatsvc }: Pick<TeamsDe
           'delete',
           'it deleted',
         );
-        return untrustedResult({ status: status === 'done' ? 'deleted' : 'unknown', conversation: target, message_id, ...settled });
+        return untrustedResult({
+          status: status === 'done' ? 'deleted' : 'unknown',
+          conversation: target,
+          conversation_id: target.id,
+          message_id,
+          ...actionTime(new Date().toISOString(), tz),
+          ...settled,
+        });
       } catch (err) {
         throw wrapApiError(err, 'delete the message');
       }

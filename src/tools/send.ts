@@ -51,7 +51,10 @@ import {
 import { resolveConversation, resolveListed } from './conversation.js';
 import { enrichTitles } from './titles.js';
 import { wrapApiError } from './errors.js';
-import { MRI, normaliseName, personMri, recentSenders } from './people.js';
+import { knownPeople, MRI, normaliseName, personMri, recentSenders } from './people.js';
+import { namedMemberList } from './members.js';
+import { draftIdOf, draftNote, forgetDraft, rememberDraft, resolveDraft } from './draft.js';
+import { linkPatternsFromEnv, tableParam, LINK_PATTERNS_ENV } from '../outgoing.js';
 import { CHANNEL_ID, checkMentions, mentionScope, scopeById, scopeByName, type MentionScope, type ResolvedMention } from './mention-check.js';
 import {
   THIRD_PARTY_NAMES_NOTE,
@@ -63,7 +66,7 @@ import { workMeta } from './hints.js';
 import { attachmentsParam } from '../attachments.js';
 import { attachmentResult, deliverAttachments, planAttachments, type AttachOptions } from './attach.js';
 import { filesProperty } from '../file-upload.js';
-import { resolveTimeZone } from './timezone.js';
+import { actionTime, resolveTimeZone, tzArg } from './timezone.js';
 
 const TOOL = 'teams_send_message';
 
@@ -73,6 +76,9 @@ const TOOL = 'teams_send_message';
  * (calendar, notifications, …) is refused.
  */
 export { SELF_CHAT };
+
+/** The arguments that make up the message itself (a confirm call with none of them is token-only). */
+const SEND_CONTENT_KEYS = ['text', 'table', 'attachments', 'mentions', 'quote', 'reply_to', 'format', 'header_spacing'] as const;
 
 /** Recent messages scanned for the read-back. */
 const READBACK_MESSAGES = 50;
@@ -92,8 +98,23 @@ export const formatParam = z
   .optional()
   .describe(
     'How text is written (default "text"). text: plain text, escaped. markdown: **bold**, *italic*, ~~strike~~, ' +
-      '`code`, fenced code blocks, - and 1. lists (nested by indenting), [text](https://…) links; nothing else is markup.',
+      '`code`, fenced code blocks, - and 1. lists (nested by indenting), [text](https://…) links; nothing else is markup. ' +
+      'html: a sanitised subset of HTML — table, thead, tbody, tr, th, td, a (href http/https/mailto), strong, em, br, p, ul, ol, li, ' +
+      'colspan on td/th, and style limited to color and background-color; anything else is dropped (no mentions in html). ' +
+      'A paragraph holding only U+00A0 is kept as a blank gap.',
   );
+
+/** `header_spacing`, shared by `teams_send_message` and `teams_edit_message`. */
+export const headerSpacingParam = z
+  .boolean()
+  .optional()
+  .describe(
+    'Markdown only (default true): put an empty paragraph above a bold-only header line that follows other content, ' +
+      'because Teams draws paragraphs tightly. Never added at the very top or twice. The preview shows it in html.',
+  );
+
+/** The `table` parameter, shared by `teams_send_message` and `teams_edit_message`. */
+export { tableParam };
 
 export interface Target {
   id: string;
@@ -118,8 +139,8 @@ export const mentionArg = z.object({
     .min(1)
     .describe(
       'Who to mention: an MRI (8:orgid:…) or bare Entra object id, a display name matched among recent senders in this ' +
-        'conversation, or — to mention a channel — the id (19:…@thread.tacv2) or exact name of the channel being ' +
-        'posted to or of its team.',
+        'conversation or its members, "everyone" for the whole group/meeting chat, "channel" (or the id ' +
+        '19:…@thread.tacv2 / exact name of the channel or its team) for a channel. "all" is refused.',
     ),
 });
 
@@ -174,41 +195,98 @@ export async function resolveTarget(
 
 /**
  * Each mention's MRI: an MRI is taken as-is (a bare Entra object id as
- * `8:orgid:<id>`; a channel/team id is a channel mention); the exact name of
- * the channel being posted to or its team (`scope`) is that channel/team;
- * any other name must match exactly one recent sender (exactly, else as a
- * substring, ignoring case). Ambiguous or unknown is an error naming the
- * candidates — never a guess. `senders` loads the recent senders (shared with
- * the preview's mention check, so they are read once).
+ * `8:orgid:<id>`; a channel/team id is a channel mention); "everyone" is the
+ * whole group/meeting chat (its mention's MRI is the conversation id) and
+ * "channel" the channel being posted to; "all" is refused (it used to match
+ * the sender's own name); the exact name of the channel being posted to or its
+ * team (`scope`) is that channel/team; any other name must match exactly one
+ * recent sender (exactly, else as a substring, ignoring case) and, failing
+ * that, one chat member the MCP can name (`members`). Ambiguous or unknown is
+ * an error naming the candidates — never a guess. `senders` loads the recent
+ * senders (shared with the preview's mention check, so they are read once).
  */
 export async function resolveMentions(
   chatsvc: ChatServiceClient,
   conversationId: string,
   mentions: readonly { name_in_text: string; person: string }[],
-  opts: { scope?: MentionScope; senders?: () => Promise<ReadonlyMap<string, string>> } = {},
+  opts: {
+    scope?: MentionScope;
+    senders?: () => Promise<ReadonlyMap<string, string>>;
+    /** Members of the chat with a known name (MRI → name), read only when no sender matches. */
+    members?: () => Promise<ReadonlyMap<string, string>>;
+    /** The conversation posted to, for "everyone" / "channel". */
+    target?: { id: string; kind: string };
+  } = {},
 ): Promise<ResolvedMention[]> {
   if (mentions.length === 0) return [];
   const { scope } = opts;
-  const byName = (p: string) => personMri(p) === undefined && scopeByName(scope, p) === undefined;
+  const keyword = (p: string): string => p.replace(/^@/, '').trim().toLowerCase();
+  const isKeyword = (p: string): boolean => ['everyone', 'all', 'channel'].includes(keyword(p)) && scopeByName(scope, p) === undefined;
+  const byName = (p: string) => personMri(p) === undefined && scopeByName(scope, p) === undefined && !isKeyword(p);
   const senders = mentions.some((m) => byName(m.person.trim()))
     ? await (opts.senders ?? (() => recentSenders(chatsvc, conversationId)))()
     : new Map<string, string>();
   const known = [...senders].map(([mri, name]) => ({ mri, name }));
+  let memberKnown: { mri: string; name: string }[] | undefined;
 
-  return mentions.map(({ name_in_text, person }) => {
+  const matchIn = (list: readonly { mri: string; name: string }[], q: string) => {
+    const exact = list.filter((k) => k.name.toLowerCase() === q);
+    return exact.length > 0 ? exact : list.filter((k) => k.name.toLowerCase().includes(q));
+  };
+
+  const out: ResolvedMention[] = [];
+  for (const { name_in_text, person } of mentions) {
     const p = person.trim();
     const mri = personMri(p);
     if (mri !== undefined) {
-      if (CHANNEL_ID.test(mri)) return { target: { text: name_in_text, mri }, person: p, ...scopeById(scope, mri) };
-      return { target: { text: name_in_text, mri }, person: p, type: 'person' as const };
+      if (CHANNEL_ID.test(mri)) out.push({ target: { text: name_in_text, mri }, person: p, ...scopeById(scope, mri) });
+      else out.push({ target: { text: name_in_text, mri }, person: p, type: 'person' as const });
+      continue;
     }
     const place = scopeByName(scope, p);
-    if (place !== undefined) return { target: { text: name_in_text, mri: place.id }, person: place.name, type: place.type, name: place.name };
+    if (place !== undefined) {
+      out.push({ target: { text: name_in_text, mri: place.id }, person: place.name, type: place.type, name: place.name });
+      continue;
+    }
+    const kw = isKeyword(p) ? keyword(p) : undefined;
+    if (kw === 'all') {
+      throw new McpToolError('"all" is not a person, so it cannot be mentioned.', {
+        hint: 'To notify the whole chat use person "everyone" (group and meeting chats) or "channel" (in a channel); otherwise name the person.',
+      });
+    }
+    if (kw === 'everyone') {
+      const kind = opts.target?.kind;
+      const id = opts.target?.id ?? conversationId;
+      if (kind === 'channel' || /@thread\.(?:tacv2|skype)$/i.test(id)) {
+        throw new McpToolError('"everyone" mentions a whole chat; this is a channel.', { hint: 'Use person "channel" to mention the channel.' });
+      }
+      if (kind === 'oneOnOne' || kind === 'self' || !/@thread\.v2$/i.test(id)) {
+        throw new McpToolError('"everyone" needs a group or meeting chat; this conversation has only one other person.', {
+          hint: 'Mention the person by name or MRI instead.',
+        });
+      }
+      out.push({ target: { text: name_in_text, mri: id, displayName: 'Everyone' }, person: 'everyone', type: 'everyone', name: 'Everyone' });
+      continue;
+    }
+    if (kw === 'channel' && scope?.channel !== undefined) {
+      const c = scope.channel;
+      out.push({ target: { text: name_in_text, mri: c.id }, person: c.title, type: 'channel', name: c.title });
+      continue;
+    }
+    if (kw === 'channel') {
+      throw new McpToolError('"channel" can only be mentioned when posting to a channel.', {
+        hint: 'In a chat use person "everyone" for the whole chat, or name the person.',
+      });
+    }
     const q = p.toLowerCase();
-    const exact = known.filter((k) => k.name.toLowerCase() === q);
-    const found = exact.length > 0 ? exact : known.filter((k) => k.name.toLowerCase().includes(q));
+    let found = matchIn(known, q);
+    if (found.length === 0 && opts.members !== undefined) {
+      memberKnown ??= [...(await opts.members().catch(() => new Map<string, string>()))].map(([m, name]) => ({ mri: m, name }));
+      found = matchIn(memberKnown, q);
+    }
     if (found.length === 1) {
-      return { target: { text: name_in_text, mri: found[0].mri }, person: found[0].name, type: 'person' as const, name: found[0].name };
+      out.push({ target: { text: name_in_text, mri: found[0].mri }, person: found[0].name, type: 'person' as const, name: found[0].name });
+      continue;
     }
     // Candidate names are other people's display names: JSON-quoted and
     // flagged as data, as a read tool's envelope would.
@@ -226,11 +304,29 @@ export async function resolveMentions(
       .slice(0, MAX_CANDIDATES)
       .map((k) => JSON.stringify(k.name))
       .join(', ');
-    throw new McpToolError(`No recent sender in this conversation is called "${person}".`, {
+    throw new McpToolError(`No recent sender or named member of this conversation is called "${person}".`, {
       hint:
         (some ? `Recent senders: ${some}. ${THIRD_PARTY_NAMES_NOTE} ` : '') +
-        "Pass an exact display name, the person's MRI (8:orgid:…), or — to mention the channel — its id or exact name.",
+        "Pass an exact display name, the person's MRI (8:orgid:…) — teams_get_chat_members lists the chat's members — " +
+        'or "everyone" / "channel" / the channel\'s id or exact name.',
     });
+  }
+  return out;
+}
+
+/**
+ * The chat's members the MCP can put a name to (MRI → name): its member list
+ * named from recent senders and the user's 1:1s. For a mention of a member who
+ * has not posted yet. Channels have no member list: empty.
+ */
+export function memberNames(chatsvc: ChatServiceClient, me: string, target: { id: string; kind: string }): () => Promise<ReadonlyMap<string, string>> {
+  return once(async () => {
+    const out = new Map<string, string>();
+    if (target.kind !== 'group' && target.kind !== 'meeting') return out;
+    const names = new Map((await knownPeople(chatsvc, me, target.id)).map((k) => [k.mri.toLowerCase(), k.name]));
+    const list = await namedMemberList(chatsvc, me, { id: target.id, kind: target.kind }, names);
+    if (list.available) for (const m of list.members) if (m.name !== undefined && !m.you) out.set(m.mri, m.name);
+    return out;
   });
 }
 
@@ -374,8 +470,18 @@ export function registerSendTools(
         'channel being posted to or of its team, to mention that channel or team. An "@name" in text that no mention ' +
         'covers is sent as plain text and notifies nobody: the preview lists it as unmatched_mentions (with ' +
         'mention_warning) above the text — a warning, not a refusal. ' +
+        'format "html" sends a sanitised subset of HTML (tables, links, bold/italic, lists, colspan, color and background-color), ' +
+        'and table (headers, rows, colspanRows) appends a real table with a header row, with any format. With markdown, a bold-only ' +
+        'header line after other content gets an empty paragraph above it (header_spacing, default true; shown in the preview html). ' +
+        `Ticket keys are auto-linked in markdown when ${LINK_PATTERNS_ENV} is set. mentions: person "everyone" mentions the whole ` +
+        'group or meeting chat, "channel" the channel posted to; "all" is refused; a chat member who has not posted yet is found ' +
+        'by name through the chat\'s member list. The result gives time (UTC), time_local (tz, else TEAMS_TIME_ZONE), ' +
+        'conversation_id and mentions_resolved (who each mention resolved to; a mention of yourself is flagged). ' +
+        'A write NEVER goes out on the first call, whatever flags are passed (there is no confirm argument; confirm: true does ' +
+        'nothing): the first call returns status "confirmation-required" with the preview, a draftId and a confirmToken and ' +
+        'sends nothing. After the user approves, call again with ONLY { confirmToken } — the previewed draft is stored and sent exactly. ' +
         CONFIRM_FLOW_SENTENCE +
-        ' The preview shows the conversation and exactly what would be posted, says in plain words what ' +
+        ' The preview shows the conversation and exactly what would be posted (text and the final html), says in plain words what ' +
         'is quoted (quoting: the sender, time and text, or "none"), warns when reply_to is set, shows each mention ' +
         '(mentions_summary, and per mention its mention_type person|channel|team, resolved name, MRI and, for a person, ' +
         'in_conversation true|false|"unknown"; mention_notes when someone is not a member or a channel is not the one ' +
@@ -390,9 +496,11 @@ export function registerSendTools(
         conversation: z
           .string()
           .min(1)
+          .optional()
           .describe(
             `The conversation id (or "${SELF_CHAT}" — also by the name "notes" or "self" — for the self-chat), ` +
-              "or a case-insensitive substring of the chat title, channel name, team name or an untitled chat's participant names.",
+              "or a case-insensitive substring of the chat title, channel name, team name or an untitled chat's participant names. " +
+              'Required, except when confirming with only confirmToken.',
           ),
         text: z
           .string()
@@ -403,6 +511,9 @@ export function registerSendTools(
               'May be left out only when attachments are given.',
           ),
         format: formatParam,
+        header_spacing: headerSpacingParam,
+        table: tableParam,
+        tz: tzArg,
         attachments: attachmentsParam,
         reply_to: z
           .string()
@@ -417,11 +528,18 @@ export function registerSendTools(
         confirmToken: confirmTokenParam,
       },
     },
-    async ({ conversation, text: givenText, format = 'text', attachments, reply_to, quote, mentions, confirmToken }, ctx) => {
+    async (input, ctx) => {
       try {
-        if ((givenText === undefined || givenText === '') && (attachments === undefined || attachments.length === 0)) {
-          throw new McpToolError('Pass text or attachments (or both): there is nothing to send.', { kind: 'unknown' });
+        const args = resolveDraft(TOOL, input, SEND_CONTENT_KEYS);
+        const { conversation, text: givenText, format = 'text', header_spacing, table, tz, attachments, reply_to, quote, mentions, confirmToken } = args;
+        if (conversation === undefined) {
+          throw new McpToolError('Pass conversation (or confirm a previewed draft with only confirmToken).', { kind: 'unknown' });
         }
+        if ((givenText === undefined || givenText === '') && (attachments === undefined || attachments.length === 0) && table === undefined) {
+          throw new McpToolError('Pass text or attachments (or a table, or any of them): there is nothing to send.', { kind: 'unknown' });
+        }
+        resolveTimeZone(tz); // a bad TEAMS_TIME_ZONE fails here, before anything is sent
+        const draftId = draftIdOf(TOOL, args);
         const text = givenText ?? '';
         const [me, meName] = await Promise.all([chatsvc.meMri(), chatsvc.meDisplayName()]);
         // A person's name prefers their 1:1 (the other matches are listed in the preview).
@@ -447,7 +565,12 @@ export function registerSendTools(
         const q = quoteId !== undefined ? await quoted(chatsvc, target.id, quoteId) : undefined;
         const senders = once(() => recentSenders(chatsvc, target.id));
         const scope = await mentionScope(chatsvc, me, target, mentions ?? []);
-        const people = await resolveMentions(chatsvc, target.id, mentions ?? [], { scope, senders });
+        const people = await resolveMentions(chatsvc, target.id, mentions ?? [], {
+          scope,
+          senders,
+          members: memberNames(chatsvc, me, target),
+          target,
+        });
         const checked = await checkMentions(chatsvc, {
           target,
           me,
@@ -457,12 +580,13 @@ export function registerSendTools(
           senders,
         });
         const rendered =
-          text === '' && people.length === 0
+          text === '' && people.length === 0 && table === undefined
             ? { html: '', mentions: [] as ReturnType<typeof renderMessageHtml>['mentions'] }
             : renderMessageHtml(
                 text,
                 people.map((p) => p.target),
                 format,
+                { headerSpacing: header_spacing, linkPatterns: linkPatternsFromEnv(), table },
               );
         const content = (q ? quoteHtml(q) : '') + rendered.html;
         const quoting = quotingLine(q);
@@ -513,6 +637,10 @@ export function registerSendTools(
             ...checked.above,
             text,
             format,
+            // The final HTML as it will be posted: spacers, links and tables show here.
+            html: content,
+            draft_id: draftId,
+            confirm_note: draftNote(draftId),
             ...(inChannel && reply_to !== undefined ? { thread_root: reply_to } : {}),
             ...(people.length > 0 ? { mentions: untrustedField(checked.mentions) } : {}),
             ...(q
@@ -525,7 +653,11 @@ export function registerSendTools(
           },
           confirmToken,
         });
-        if (gate) return gate;
+        if (gate) {
+          rememberDraft(TOOL, args, gate);
+          return gate;
+        }
+        forgetDraft(confirmToken);
 
         // Confirmed: upload and share every file first. Any failure throws, so
         // the message is never posted without its files.
@@ -547,10 +679,13 @@ export function registerSendTools(
 
         // Read back: a channel lists its thread replies, so read the channel itself.
         let found: string | undefined;
+        let foundAt: string | undefined;
         let readBackFailed = false;
         try {
           const recent = await chatsvc.getMessages(target.id, { max: READBACK_MESSAGES });
-          found = recent.find((m) => m.clientmessageid === clientmessageid)?.id;
+          const hit = recent.find((m) => m.clientmessageid === clientmessageid);
+          found = hit?.id;
+          foundAt = hit?.originalarrivaltime ?? hit?.composetime;
         } catch {
           readBackFailed = true;
         }
@@ -560,7 +695,11 @@ export function registerSendTools(
         return untrustedResult({
           status: 'sent',
           conversation: target,
+          conversation_id: target.id,
           ...(message_id !== undefined ? { message_id } : {}),
+          // When it was posted: Teams' own arrival time when read back, else the time it was sent.
+          ...actionTime(foundAt !== undefined && !Number.isNaN(Date.parse(foundAt)) ? foundAt : body.composetime, tz),
+          ...(checked.mentions.length > 0 ? { mentions_resolved: checked.mentions } : {}),
           ...files,
           verified,
           ...(verified

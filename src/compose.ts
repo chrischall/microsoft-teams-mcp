@@ -13,6 +13,7 @@
 import { randomInt } from 'node:crypto';
 import { McpToolError } from '@chrischall/mcp-utils';
 import { escapeHtml, renderMarkdown } from '@chrischall/mcp-utils/rich';
+import { addHeaderSpacers, linkifyKeys, sanitiseOutgoingHtml, tableHtml, type LinkPattern, type TableSpec } from './outgoing.js';
 
 /** `s` safe as HTML text or inside a quoted attribute (`'` → `&#39;`). */
 export { escapeHtml };
@@ -167,6 +168,8 @@ const escapeLines = (s: string): string => escapeHtml(s).replace(/\r?\n/g, '<br>
 export interface MentionTarget {
   text: string;
   mri: string;
+  /** What the mention shows, when it is not the text written ("Everyone" for @everyone). */
+  displayName?: string;
 }
 
 /** A placed mention, as `properties.mentions` lists it. */
@@ -206,8 +209,11 @@ function locate(text: string, name: string, taken: readonly [number, number][]):
  * ~~strike~~, `inline code`, fenced code blocks, nested bulleted and numbered
  * lists, [links](https://…) with their text, and :key: emoji. Anything else —
  * raw HTML, headings, quotes, images — is escaped and shown as written.
+ *
+ * `html` is a sanitised allow-list (`sanitiseOutgoingHtml`): tables, links,
+ * bold/italic, paragraphs, lists, `colspan`, and `color` / `background-color`.
  */
-export const MESSAGE_FORMATS = ['text', 'markdown'] as const;
+export const MESSAGE_FORMATS = ['text', 'markdown', 'html'] as const;
 export type MessageFormat = (typeof MESSAGE_FORMATS)[number];
 
 /** Each mention's first free occurrence in `text`, in order of appearance. */
@@ -250,6 +256,8 @@ const mentionSpan = (n: number, shown: string): string =>
 const MENTION_OPEN = '\ue010';
 const MENTION_CLOSE = '\ue011';
 const PLACEHOLDER_CHARS = /[\ue010-\ue01f]/g;
+/** Stands in for a U+00A0-only line while Markdown renders (see {@link renderMessageHtml}). */
+const SPACER_MARK = '\ue012';
 
 /**
  * The message body as Teams HTML, with each mention's first free occurrence
@@ -259,16 +267,44 @@ const PLACEHOLDER_CHARS = /[\ue010-\ue01f]/g;
  * `text` format: one paragraph of escaped text, newlines as `<br>`.
  * `markdown` format: the subset described at {@link MESSAGE_FORMATS}.
  */
+export interface RenderOptions {
+  /** Markdown: an empty paragraph above a bold-only header after other content (default true). */
+  headerSpacing?: boolean;
+  /** Markdown: ticket-key link patterns (`TEAMS_LINK_PATTERNS`); none by default. */
+  linkPatterns?: readonly LinkPattern[];
+  /** A table appended after the text. */
+  table?: TableSpec;
+}
+
 export function renderMessageHtml(
   text: string,
   mentions: readonly MentionTarget[],
   format: MessageFormat = 'text',
+  opts: RenderOptions = {},
 ): { html: string; mentions: PlacedMention[] } {
+  const body = renderBody(text, mentions, format, opts);
+  return opts.table !== undefined ? { ...body, html: body.html + tableHtml(opts.table) } : body;
+}
+
+function renderBody(
+  text: string,
+  mentions: readonly MentionTarget[],
+  format: MessageFormat,
+  opts: RenderOptions,
+): { html: string; mentions: PlacedMention[] } {
+  if (format === 'html') {
+    if (mentions.length > 0) {
+      throw new McpToolError('Mentions cannot be used with format "html".', {
+        hint: 'Use format "markdown" or "text" to @-mention, or drop the mentions.',
+      });
+    }
+    return { html: sanitiseOutgoingHtml(text), mentions: [] };
+  }
   const placed = placeMentions(text, mentions);
   const out: PlacedMention[] = placed.map((p, n) => ({
     itemid: String(n),
     mri: p.mri,
-    displayName: text.slice(p.start, p.end).replace(/^@/, ''),
+    displayName: mentions.find((m) => m.mri === p.mri && m.displayName !== undefined)?.displayName ?? text.slice(p.start, p.end).replace(/^@/, ''),
   }));
 
   if (format === 'markdown') {
@@ -280,13 +316,16 @@ export function renderMessageHtml(
       at = p.end;
     });
     src += clean(text.slice(at));
-    const html = renderMarkdown(src, { shortcode: emojiHtml }).replace(
-      new RegExp(`${MENTION_OPEN}(\\d+)${MENTION_CLOSE}`, 'g'),
-      (_w, n: string) => mentionSpan(Number(n), out[Number(n)].displayName),
-    );
+    // A line holding only U+00A0 is a deliberate gap: Markdown would trim it away, so carry it through.
+    src = linkifyKeys(src, opts.linkPatterns ?? []).replace(/^[ \t]*\u00a0[\u00a0 \t]*$/gm, SPACER_MARK);
+    let html = renderMarkdown(src, { shortcode: emojiHtml })
+      .replace(new RegExp(`<p>${SPACER_MARK}</p>`, 'g'), '<p>&nbsp;</p>')
+      .replace(new RegExp(`${MENTION_OPEN}(\\d+)${MENTION_CLOSE}`, 'g'), (_w, n: string) => mentionSpan(Number(n), out[Number(n)].displayName));
+    if (opts.headerSpacing !== false) html = addHeaderSpacers(html);
     return { html, mentions: out };
   }
 
+  if (text === '' && placed.length === 0) return { html: '', mentions: out };
   let html = '';
   let at = 0;
   placed.forEach((p, n) => {
