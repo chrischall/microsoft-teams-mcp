@@ -32,6 +32,12 @@ export interface ConversationSummary {
   title: string;
   /** A channel's team name, when the team's own thread is in the listing. */
   team?: string;
+  /** The same team name as `team`, spelled to pair with `teamId` and `channelName`. */
+  teamName?: string;
+  /** A channel's team id (its `spaceId`), so two channels both called "General" can be told apart. */
+  teamId?: string;
+  /** A channel's own name (its `title`), beside `teamName`. */
+  channelName?: string;
   /**
    * A HINT from the listing alone: there is activity past the read horizon
    * (or no horizon at all) that is not plainly the user's own. The listing
@@ -73,6 +79,8 @@ export interface ConversationSummary {
   participants?: string[];
   /** With a query: why this conversation matched it (see {@link matchConversations}). */
   match_reason?: MatchReason;
+  /** Same as `match_reason`, under the name the results' error entries use. */
+  matched_by?: MatchReason;
 }
 
 export interface FileAttachment {
@@ -119,8 +127,14 @@ export interface NormalisedMessage {
   subject?: string;
   /** In a channel: the root post this replies to (absent on the root itself). */
   replyTo?: string;
+  /** In a thread: the id of the post this replies to (same as `replyTo`; absent on the root itself). */
+  replyToId?: string;
   edited: boolean;
   deleted?: true;
+  /** UTC, ISO 8601: when the message was deleted, where Teams says. */
+  deletedAt?: string;
+  /** Link to the message in Teams (`https://teams.microsoft.com/l/message/<conversationId>/<messageId>`); set by the reads. */
+  webUrl?: string;
   attachments: { files: FileAttachment[]; images: ImageAttachment[] };
   /** Reactions with at least one reactor; absent when there are none. */
   reactions?: Reaction[];
@@ -401,9 +415,11 @@ export function conversationSummary(
   }
 
   let team: string | undefined;
+  let teamId: string | undefined;
   if (kind === 'channel') {
     const teamThread = ownTeam ? c : tp.spaceId ? all.find((x) => x.id === tp.spaceId) : undefined;
     if (teamThread !== undefined) team = teamName(teamThread);
+    teamId = ownTeam ? c.id : tp.spaceId || undefined;
   }
 
   const lastActivity = last ? (toIso(last.originalarrivaltime) ?? toIso(last.composetime)) : undefined;
@@ -415,7 +431,9 @@ export function conversationSummary(
     id: c.id,
     kind,
     title,
-    ...(team !== undefined ? { team } : {}),
+    ...(team !== undefined ? { team, teamName: team } : {}),
+    ...(teamId !== undefined ? { teamId } : {}),
+    ...(kind === 'channel' ? { channelName: title } : {}),
     unread,
     unread_confirmed: false,
     ...(hidden ? { hidden: true as const } : {}),
@@ -568,6 +586,15 @@ export function changedMs(m: RawMessage): number {
   return Math.max(Number.isFinite(v) ? v : 0, Number.isFinite(id) ? id : 0);
 }
 
+/** A `deletetime` (epoch ms as a number or numeric string, or an ISO time) as ISO 8601 UTC. */
+function deletedAtIso(t: unknown): string | undefined {
+  if (typeof t === 'number' || (typeof t === 'string' && /^\d+$/.test(t))) {
+    const d = new Date(Number(t));
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  return typeof t === 'string' ? toIso(t) : undefined;
+}
+
 export function normaliseMessage(m: RawMessage, meMri: string, opts: NormaliseOptions = {}): NormalisedMessage {
   const props = m.properties ?? {};
   const mri = senderMri(m.from);
@@ -597,9 +624,10 @@ export function normaliseMessage(m: RawMessage, meMri: string, opts: NormaliseOp
     ...(mentions.length > 0 ? { mentions } : {}),
     ...(links.length > 0 ? { links } : {}),
     ...(subject !== undefined ? { subject } : {}),
-    ...(root !== undefined && root !== m.id ? { replyTo: root } : {}),
+    ...(root !== undefined && root !== m.id ? { replyTo: root, replyToId: root } : {}),
     edited: props.edittime !== undefined && props.edittime !== null && props.edittime !== '',
     ...(deleted ? { deleted: true as const } : {}),
+    ...(deleted && deletedAtIso(props.deletetime) !== undefined ? { deletedAt: deletedAtIso(props.deletetime) } : {}),
     attachments: { files: fileAttachments(props.files), images: imageAttachments(content) },
     ...(reactions.length > 0 ? { reactions } : {}),
   };
@@ -644,18 +672,18 @@ export function matchConversations<T extends Matchable>(
   summaries: readonly T[],
   query: string,
   { messages = false }: MatchOptions = {},
-): (T & { match_reason: MatchReason })[] {
+): (T & { match_reason: MatchReason; matched_by: MatchReason })[] {
   const exact = summaries.find((s) => s.id === query);
-  if (exact) return [{ ...exact, match_reason: 'id' }];
+  if (exact) return [{ ...exact, match_reason: 'id', matched_by: 'id' }];
   const q = query.trim().toLowerCase();
   if (q === '') return [];
   if (SELF_CHAT_ALIASES.has(q)) {
     const self = summaries.find((s) => s.id === SELF_CHAT);
-    if (self) return [{ ...self, match_reason: 'title' }];
+    if (self) return [{ ...self, match_reason: 'title', matched_by: 'title' }];
   }
   return summaries.flatMap((s) => {
     const reason = matchReason(s, q, messages);
-    return reason === undefined ? [] : [{ ...s, match_reason: reason }];
+    return reason === undefined ? [] : [{ ...s, match_reason: reason, matched_by: reason }];
   });
 }
 

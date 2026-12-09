@@ -34,9 +34,12 @@ import {
   readHorizon,
   SELF_CHAT_ALIASES,
   summariseAll,
+  type ConversationKind,
   type ConversationSummary,
+  type NormalisedMessage,
 } from '../model.js';
 import { confirmedSummary } from './confirm.js';
+import { conversationOfLink, messageWebUrl, parseMessageLink } from './message-link.js';
 import { conversationName, enrichTitles, type ConversationName } from './titles.js';
 import { wrapApiError } from './errors.js';
 import { untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
@@ -59,7 +62,7 @@ import {
   type MarkSkip,
 } from './markread.js';
 import { workMeta } from './hints.js';
-import { namedMemberList, namesFromListing, namesFromMessages, participantFields, PARTICIPANTS_DESCRIPTION, type ParticipantFields } from './members.js';
+import { nameFromDirectory, namedMemberList, namesFromListing, namesFromMessages, participantFields, PARTICIPANTS_DESCRIPTION, type ParticipantFields } from './members.js';
 import { assertSenderEmail, SENDER_EMAIL_DESCRIPTION, senderEmailArg, senderEmailReport } from './sender-email-arg.js';
 import { withSenderEmails } from '../sender-email.js';
 
@@ -131,6 +134,8 @@ export function ambiguousResult(err: AmbiguousConversationError): Record<string,
       title: s.title,
       kind: s.kind,
       ...(s.team !== undefined ? { team: s.team } : {}),
+      ...(s.teamId !== undefined ? { teamId: s.teamId } : {}),
+      ...(s.channelName !== undefined ? { channelName: s.channelName } : {}),
       ...(s.lastActivity !== undefined ? { lastActivity: s.lastActivity } : {}),
       ...(s.match_reason !== undefined ? { match_reason: s.match_reason } : {}),
     })),
@@ -151,15 +156,31 @@ export function resolveConversation(
   summaries: readonly ConversationSummary[],
   conversation: string,
   verb: string,
+  { kind, pick }: ResolveOptions = {},
 ): ConversationSummary {
-  const matches = matchConversations(summaries, conversation);
+  const all = matchConversations(summaries, conversation);
+  const matches = kind === undefined ? all : all.filter((s) => s.kind === kind);
   if (matches.length === 0) {
-    throw new McpToolError(`No chat or channel matches "${conversation}".`, {
+    const of = kind !== undefined && all.length > 0 ? ` of kind ${kind}` : '';
+    throw new McpToolError(`No chat or channel${of} matches "${conversation}".`, {
       hint: 'List them with teams_list_conversations or teams_list_channels and pass an id.',
     });
   }
-  if (matches.length > 1) throw new AmbiguousConversationError(conversation, matches, verb);
+  if (matches.length > 1) {
+    if (pick === 'mostRecent') {
+      // ISO times compare as text; a conversation with no activity sorts last.
+      return [...matches].sort((a, b) => (b.lastActivity ?? '').localeCompare(a.lastActivity ?? ''))[0];
+    }
+    throw new AmbiguousConversationError(conversation, matches, verb);
+  }
   return matches[0];
+}
+
+/** Narrowing a name that matches several conversations: by kind, and by taking the newest. */
+export interface ResolveOptions {
+  kind?: Exclude<ConversationKind, 'self'>;
+  /** `mostRecent`: of several matches, the one with the newest activity instead of an ambiguity. */
+  pick?: 'mostRecent';
 }
 
 
@@ -177,15 +198,18 @@ export function listedResolver(
   raw: readonly RawConversation[],
   me: string,
   verb: string,
+  opts: ResolveOptions = {},
 ): (conversation: string) => Promise<ConversationSummary> {
   const summaries = summariseAll(raw, me);
   let titled: Promise<ConversationSummary[]> | undefined;
-  return async (conversation) => {
-    if (SELF_CHAT_ALIASES.has(conversation.trim().toLowerCase())) return resolveConversation(summaries, conversation, verb);
+  return async (asked) => {
+    // A pasted Teams message link names its conversation by id.
+    const conversation = conversationOfLink(asked);
+    if (SELF_CHAT_ALIASES.has(conversation.trim().toLowerCase())) return resolveConversation(summaries, conversation, verb, opts);
     const exact = summaries.find((s) => s.id === conversation);
     if (exact) return resolveConversation(await enrichTitles(chatsvc, raw, me, [exact]), conversation, verb);
     titled ??= enrichTitles(chatsvc, raw, me, summaries);
-    return resolveConversation(await titled, conversation, verb);
+    return resolveConversation(await titled, conversation, verb, opts);
   };
 }
 
@@ -196,8 +220,9 @@ export async function resolveListed(
   me: string,
   conversation: string,
   verb: string,
+  opts: ResolveOptions = {},
 ): Promise<ConversationSummary> {
-  return listedResolver(chatsvc, raw, me, verb)(conversation);
+  return listedResolver(chatsvc, raw, me, verb, opts)(conversation);
 }
 
 /** Conversations one call may read. */
@@ -215,6 +240,10 @@ interface ReadOptions {
   limit: number;
   timeZone?: string;
   format: ReadFormat;
+  /** Show deleted messages with no text (default: hidden, and counted as `deleted_hidden`). */
+  includeDeleted: boolean;
+  /** The people directory, to name chat members the chats do not (Substrate; absent without it). */
+  directory?: Parameters<typeof nameFromDirectory>[1];
   /** The call's root fetches, shared by every conversation it reads (`roots.ts`). */
   roots: RootBudget;
 }
@@ -245,9 +274,12 @@ async function shownConversation(
   summary: ConversationSummary,
   format: ReadFormat,
   fetched: readonly RawMessage[],
+  directory?: Parameters<typeof nameFromDirectory>[1],
 ): Promise<ReturnType<typeof formatConversation> | (Omit<ConversationSummary, 'participants'> & ParticipantFields)> {
   if (format !== 'full') return formatConversation(summary, format);
-  const list = await namedMemberList(chatsvc, me, summary, namesFromMessages(fetched), namesFromListing(raw, me, [summary]));
+  const sampled = await namedMemberList(chatsvc, me, summary, namesFromMessages(fetched), namesFromListing(raw, me, [summary]));
+  // Members still unnamed are asked of the directory (cached; a failure leaves them unnamed).
+  const list = (await nameFromDirectory(sampled, directory)).list;
   const { participants: fallback, ...rest } = summary;
   return { ...rest, ...participantFields(list, fallback) };
 }
@@ -263,8 +295,9 @@ async function readOneFrom(
   me: string,
   summary: ConversationSummary,
   pos: FromPosition,
-  { unreadOnly, limit, timeZone, format, roots }: ReadOptions,
+  opts: ReadOptions,
 ): Promise<ReadOne> {
+  const { unreadOnly, limit, timeZone, format, roots } = opts;
   const conv = raw.find((c) => c.id === summary.id) ?? { id: summary.id };
   const horizon = readHorizon(conv);
   const wanted = (m: RawMessage): boolean => isUserMessage(m) && (!unreadOnly || isUnread(m, horizon, me));
@@ -280,7 +313,7 @@ async function readOneFrom(
     pos,
     limit,
   );
-  const messages = page.map((m) => normaliseMessage(m, me, { timeZone }));
+  const { messages, hidden } = shownMessages(summary.id, page, me, opts);
   const outsideRoots =
     summary.kind === 'channel'
       ? await fetchOutsideRoots(chatsvc, summary.id, messages, me, { budget: roots, timeZone })
@@ -290,12 +323,33 @@ async function readOneFrom(
     conv,
     newest: newestId(page),
     result: {
-      conversation: await shownConversation(chatsvc, raw, me, summary, format, fetched),
+      conversation: await shownConversation(chatsvc, raw, me, summary, format, fetched, opts.directory),
       ...formatBody(summary.kind, messages, format, outsideRoots),
+      ...hiddenField(hidden),
       ...fromReport(pos, next, has_more),
     },
   };
 }
+
+/**
+ * A page of raw messages as normalised ones, each with its Teams link
+ * (`webUrl`). Deleted entries with no text are left out unless
+ * `includeDeleted`, and counted in `hidden`.
+ */
+function shownMessages(
+  conversationId: string,
+  raws: readonly RawMessage[],
+  me: string,
+  { timeZone, includeDeleted }: Pick<ReadOptions, 'timeZone' | 'includeDeleted'>,
+): { messages: NormalisedMessage[]; hidden: number } {
+  const all = raws.map((m) => ({ ...normaliseMessage(m, me, { timeZone }), webUrl: messageWebUrl(conversationId, m.id) }));
+  if (includeDeleted) return { messages: all, hidden: 0 };
+  const messages = all.filter((m) => !(m.deleted === true && m.text === ''));
+  return { messages, hidden: all.length - messages.length };
+}
+
+/** `deleted_hidden` for a result that left text-less deleted entries out. */
+const hiddenField = (hidden: number): { deleted_hidden?: number } => (hidden > 0 ? { deleted_hidden: hidden } : {});
 
 /** Read one resolved conversation. */
 async function readOne(
@@ -347,7 +401,7 @@ async function readOne(
   const returned = fetched.filter(wanted);
   const newest = newestId(returned);
   const next_cursor = newest ?? afterMessageId;
-  const messages = oldestFirst(returned).map((m) => normaliseMessage(m, me, { timeZone }));
+  const { messages, hidden } = shownMessages(summary.id, oldestFirst(returned), me, opts);
   const unread_count = fetched.filter((m) => wanted(m) && isUnread(m, horizon, me)).length;
   const outsideRoots =
     summary.kind === 'channel'
@@ -378,10 +432,11 @@ async function readOne(
       : undefined;
 
   const result = {
-    conversation: await shownConversation(chatsvc, raw, me, confirmUnread(summary, unread_count, exact), format, fetched),
+    conversation: await shownConversation(chatsvc, raw, me, confirmUnread(summary, unread_count, exact), format, fetched, opts.directory),
     unread_count,
     ...(exact ? {} : { unread_count_scope: 'window' as const }),
     ...formatBody(summary.kind, messages, format, outsideRoots),
+    ...hiddenField(hidden),
     ...(truncated
       ? {
           truncated: {
@@ -437,8 +492,9 @@ async function readMany(
   me: string,
   conversations: readonly string[],
   opts: ReadOptions,
+  resolveOpts: ResolveOptions = {},
 ): Promise<{ reads: (ReadOne | AmbiguousRead)[]; errors: ReadError[] }> {
-  const resolve = listedResolver(chatsvc, raw, me, 'read');
+  const resolve = listedResolver(chatsvc, raw, me, 'read', resolveOpts);
   const errors: ReadError[] = [];
   /** One slot per distinct conversation asked: a resolved one to read, or an ambiguous name's candidates. */
   const slots: ({ asked: string; summary: ConversationSummary } | AmbiguousRead)[] = [];
@@ -486,7 +542,16 @@ export function registerConversationTools(
         'Read the messages of any chat or channel the signed-in user is in, by id (from ' +
         'teams_list_conversations / teams_list_channels) or by name, without opening it in ' +
         'Teams. "48:notes" (or the name "notes" / "self") is the user\'s own notes self-chat. Messages come oldest first, each with id, time (UTC, ISO 8601), sender, fromMe, ' +
+        'webUrl (https://teams.microsoft.com/l/message/<conversationId>/<messageId>; a pasted link of that form, with or ' +
+        'without its ?context, is also accepted as conversation, and the result then says linked_message_id), ' +
+        'replyToId (the post a thread reply answers), ' +
         'text (never truncated; table cells separated by " | "; lists numbered or bulleted), subject, edited/deleted flags and attachments; ' +
+        'deleted entries are flagged deleted: true (deletedAt when known) and, when they have no text, left out unless ' +
+        'include_deleted is set (deleted_hidden says how many were); ' +
+        'kind (oneOnOne|group|channel|meeting) narrows a name to that kind of conversation and pick: "mostRecent" reads the ' +
+        'newest of the rest instead of returning candidates; ' +
+        'every conversation (and every errors entry) names its team (teamName, teamId), channelName and matched_by ' +
+        '(id, title, team or participant) where they apply; ' +
         'senderMri (the sender\'s MRI, 8:orgid:…, to pass to teams_get_profile), ' +
         'a formatted message also carries content_html (its body as sanitised HTML: bold, lists, links, code, quotes, mentions), ' +
         'mentions ([{mri, displayName}], who was @mentioned) and links ([{href, text}]), each absent when there is none; ' +
@@ -555,12 +620,24 @@ export function registerConversationTools(
         limit: limitArg(MAX_MESSAGES, 'messages', 'newest first kept; with from, oldest first kept'),
         tz: tzArg,
         format: formatArg,
+        kind: z
+          .enum(['oneOnOne', 'group', 'channel', 'meeting'])
+          .optional()
+          .describe('Only consider conversations of this kind when conversation is a name (so "Durkin, Dennis" can mean the 1:1 chat, not a group that mentions him).'),
+        pick: z
+          .enum(['mostRecent'])
+          .optional()
+          .describe('When a name still matches several conversations, read the one with the newest activity instead of returning candidates.'),
+        include_deleted: z
+          .boolean()
+          .optional()
+          .describe('Also return deleted messages that have no text (default false: they are left out and counted as deleted_hidden). A deleted message is always flagged deleted: true, with deletedAt when Teams says.'),
         mark_read: markReadArg,
         sender_email: senderEmailArg,
         confirmToken: confirmTokenParam,
       },
     },
-    async ({ conversation, unread_only, since, after_message_id, from, limit, tz, format, mark_read, sender_email, confirmToken }, ctx) => {
+    async ({ conversation, unread_only, since, after_message_id, from, limit, tz, format, kind, pick, include_deleted, mark_read, sender_email, confirmToken }, ctx) => {
       try {
         assertMarkReadFormat(mark_read, format);
         assertSenderEmail(sender_email, format, substrate);
@@ -582,14 +659,16 @@ export function registerConversationTools(
           limit: limit ?? DEFAULT_LIMIT,
           timeZone: resolveTimeZone(tz),
           format: format ?? 'full',
+          includeDeleted: include_deleted ?? false,
+          directory: substrate,
           roots: rootBudget(),
         };
         const fetched_at = new Date().toISOString();
         const [raw, me] = await Promise.all([chatsvc.listConversations(), chatsvc.meMri()]);
         const many = Array.isArray(conversation)
-          ? await readMany(chatsvc, raw, me, conversation, opts)
+          ? await readMany(chatsvc, raw, me, conversation, opts, { kind, pick })
           : {
-              reads: [await readOne(chatsvc, raw, me, await resolveListed(chatsvc, raw, me, conversation, 'read'), opts)],
+              reads: [await readOne(chatsvc, raw, me, await resolveListed(chatsvc, raw, me, conversation, 'read', { kind, pick }), opts)],
               errors: [],
             };
 
@@ -631,7 +710,8 @@ export function registerConversationTools(
             fetched_at,
           });
         }
-        return untrustedResult({ ...results[0], ...senders, fetched_at });
+        const linked = parseMessageLink(conversation)?.messageId;
+        return untrustedResult({ ...results[0], ...(linked !== undefined ? { linked_message_id: linked } : {}), ...senders, fetched_at });
       } catch (err) {
         // A read can safely hand back the candidates; the write tools keep refusing.
         if (err instanceof AmbiguousConversationError) return untrustedResult(ambiguousResult(err));

@@ -316,7 +316,7 @@ describe('teams_get_chat_members', () => {
     callTool((s) => registerChatMembersTools(s, { chatsvc, substrate: substrate as never }), 'teams_get_chat_members', args);
 
   it('lists a titled group chat\'s members by MRI and name, the user marked', async () => {
-    const { data } = await getMembers(chatsvcWith(), { conversation: 'Data Migration' });
+    const { data } = await getMembers(chatsvcWith(), { conversation: 'Data Migration', resolve_names: false });
     expect(data?.conversation).toMatchObject({ id: TITLED, title: 'Data Migration Utility', kind: 'group' });
     expect(data?.participants_available).toBe(true);
     expect(data?.members).toEqual([
@@ -333,6 +333,7 @@ describe('teams_get_chat_members', () => {
     const { data } = await getMembers(chatsvcWith(), {
       conversation: TITLED,
       person: ['Example, Avery', 'Nobody Here', CASEY, mri(99)],
+      resolve_names: false,
     });
     expect(data?.checks).toEqual([
       { person: 'Example, Avery', in_chat: true, matches: [{ mri: AVERY, name: 'Avery Example' }] },

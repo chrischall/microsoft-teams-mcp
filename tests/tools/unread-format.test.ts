@@ -76,7 +76,7 @@ describe('teams_list_unread_messages format', () => {
     ]);
     expect(group).toMatchObject({ unread_count: 2, next_cursor: String(T0 + 4 * MIN) });
     const channel = entry(data, CHANNEL);
-    expect(channel.conversation).toEqual({ id: CHANNEL, kind: 'channel', title: 'Design', team: 'Platform Team' });
+    expect(channel.conversation).toEqual({ id: CHANNEL, kind: 'channel', title: 'Design', team: 'Platform Team', teamName: 'Platform Team', teamId: expect.any(String), channelName: 'Design' });
     const threads = channel.threads as { root: Record<string, unknown>; replies: Record<string, unknown>[] }[];
     expect(threads[0].root).toEqual({ id: String(T0 - 10 * MIN), missing: true });
     expect(Object.keys(threads[1].replies[0]).sort()).toEqual(['id', 'sender', 'text', 'time']);

@@ -100,6 +100,7 @@ export interface CompactMessage {
   sender: string;
   text: string;
   subject?: string;
+  webUrl?: string;
 }
 
 function compactMessage(m: NormalisedMessage): CompactMessage {
@@ -110,6 +111,7 @@ function compactMessage(m: NormalisedMessage): CompactMessage {
     sender: m.sender,
     text: m.text,
     ...(m.subject !== undefined ? { subject: m.subject } : {}),
+    ...(m.webUrl !== undefined ? { webUrl: m.webUrl } : {}),
   };
 }
 
@@ -162,8 +164,16 @@ export function formatConversation(
   format: ReadFormat,
 ): ConversationSummary | Pick<ConversationSummary, 'id' | 'kind' | 'title' | 'team'> {
   if (format === 'full') return summary;
-  const { id, kind, title, team } = summary;
-  return { id, kind, title, ...(team !== undefined ? { team } : {}) };
+  const { id, kind, title, team, teamName, teamId, channelName } = summary;
+  return {
+    id,
+    kind,
+    title,
+    ...(team !== undefined ? { team } : {}),
+    ...(teamName !== undefined ? { teamName } : {}),
+    ...(teamId !== undefined ? { teamId } : {}),
+    ...(channelName !== undefined ? { channelName } : {}),
+  };
 }
 
 /** Which thread a channel message belongs to: its root's id (a root's own id). */

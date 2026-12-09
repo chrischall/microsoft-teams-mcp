@@ -411,7 +411,18 @@ Everything is optional — by default the token is captured from your browser.
   `teams_list_conversations`) and
   `limit` (default 50, max 500).
 - `teams_list_messages` — read any chat or channel by id or name,
-  oldest first. In full format its `conversation` says who is in it, as a
+  oldest first. Every message carries `webUrl`
+  (`https://teams.microsoft.com/l/message/<conversationId>/<messageId>`) and a
+  thread reply `replyToId`; a pasted message link (with or without its
+  `?context=…`) is accepted as `conversation` and the result adds
+  `linked_message_id`. `kind` (`oneOnOne`, `group`, `channel`, `meeting`) narrows
+  a name to that kind of conversation and `pick: "mostRecent"` reads the newest
+  match instead of returning candidates. Deleted messages are flagged
+  `deleted: true` (with `deletedAt`); those with no text are left out unless
+  `include_deleted: true` (`deleted_hidden` counts them). A channel's
+  conversation, and every `errors` entry, carries `teamName`, `teamId` and
+  `channelName`, and `matched_by` where a name matched, so two channels called
+  General can be told apart. In full format its `conversation` says who is in it, as a
   `teams_list_conversations` row does (`participants`,
   `participants_available`, `member_count`, `participants_unnamed`, or
   `participants_reason` — a channel's members are its team's roster, which
@@ -751,13 +762,16 @@ Everything is optional — by default the token is captured from your browser.
   [Substrate search](#substrate-search)). Read-only.
 - `teams_get_chat_members` — who is in one chat (a group chat, titled or not,
   a meeting chat or a 1:1), from its own member list: `members` (`mri`,
-  `role`, `name` when known, `email` with `resolve_names`, `you` for you),
+  `role`, `name`, `email` when the directory gives one, `you` for you, `bot: true`
+  for a bot or app MRI `28:…`),
   `member_count`, `participants` and `participants_unnamed`. `person` (one or
   up to 20 MRIs, emails or names) checks who is in it before you @-mention
   them: each check is `in_chat: true` (with the matching members), `false`, or
   `"unknown"` with a hint when a member has no known name — never a guessed
-  `false`. `resolve_names: true` asks the directory for unnamed members (up to
-  50; needs the Substrate search token, as `teams_get_profile` does). A
+  `false`. Unnamed members are looked up in the directory by default (up to
+  50, batched and cached; `resolve_names: false` skips it; needs the Substrate
+  search token, as `teams_get_profile` does — without it they stay unnamed and
+  `directory_error` says why). A
   channel answers `participants_available: false` with `participants_reason`.
   The send preview already warns when a mention's person is not a member of
   the chat (`mention_notes`, `in_conversation: false`). Read-only.
