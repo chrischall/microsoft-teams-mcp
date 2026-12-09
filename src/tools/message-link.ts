@@ -19,7 +19,7 @@ export interface MessageLink {
 
 /** The conversation and message a Teams message link names, or `undefined` when `input` is not one. */
 export function parseMessageLink(input: string): MessageLink | undefined {
-  const m = /^https:\/\/teams\.(?:microsoft|cloud\.microsoft)\.com\/l\/message\/([^/?#]+)\/(\d+)(?:[/?#].*)?$/i.exec(input.trim());
+  const m = /^https:\/\/teams\.(?:microsoft\.com|cloud\.microsoft)\/l\/message\/([^/?#]+)\/(\d+)(?:[/?#].*)?$/i.exec(input.trim());
   if (m === null) return undefined;
   try {
     return { conversation: decodeURIComponent(m[1]), messageId: m[2] };

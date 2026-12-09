@@ -37,6 +37,9 @@ describe('message links', () => {
       parseMessageLink(`https://teams.microsoft.com/l/message/${GROUP}/1760000000000?tenantId=x&context=%7B%22contextType%22%3A%22chat%22%7D`),
     ).toEqual({ conversation: GROUP, messageId: '1760000000000' });
     expect(parseMessageLink('Project Falcon')).toBeUndefined();
+    // The new Teams host has no .com; a made-up teams.cloud.microsoft.com is not a Teams host.
+    expect(parseMessageLink(`https://teams.cloud.microsoft/l/message/${GROUP}/1760000000000`)).toEqual({ conversation: GROUP, messageId: '1760000000000' });
+    expect(parseMessageLink(`https://teams.cloud.microsoft.com/l/message/${GROUP}/1760000000000`)).toBeUndefined();
   });
 
   it('every message carries webUrl; a channel reply carries replyToId', async () => {
