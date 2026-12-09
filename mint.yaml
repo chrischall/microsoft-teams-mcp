@@ -83,7 +83,7 @@ env:
   - name: TEAMS_UPLOAD_DIRS
     required: false
     help: >-
-      Folders (separated by ':' on macOS/Linux, ';' on Windows) that teams_send_message / teams_edit_message may attach local files from. Defaults to your home folder; hidden files and folders are refused either way.
+      Folders (separated by ':' on macOS/Linux, ';' on Windows) that teams_send_message / teams_edit_message may attach local files from. Defaults to your home folder and the OS temp folder (where agent tools such as opencode stage files, /private/var/folders/... on macOS); hidden files and folders are refused either way.
   - name: TEAMS_ONEDRIVE_HOST
     required: false
     help: >-
@@ -106,6 +106,10 @@ env:
     help: >-
       Default IANA time zone (e.g. America/New_York) for the tz argument of
       the read tools; messages then carry time_local. Unset means UTC only.
+  - name: TEAMS_EXPORT_DIRS
+    required: false
+    help: >-
+      Extra folders (separated by ':' on macOS/Linux, ';' on Windows) that a per-call dest of teams_export_messages / teams_get_attachment (save) may be inside, beside the defaults. Unset TEAMS_OUTPUT_DIR also allows the OS temp folder and any git checkout or worktree under your home folder.
   - name: TEAMS_OUTPUT_DIR
     required: false
     help: >-

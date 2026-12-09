@@ -194,20 +194,67 @@ interface DriveItem {
 const describeDest = (d: Destination) =>
   d.kind === 'onedrive' ? `your OneDrive (${d.host}, "${d.folder}")` : `the channel folder "${d.folder}" on ${d.siteUrl}`;
 
+/**
+ * How long the first call for a destination (which is where a SharePoint token
+ * is captured from the browser) may take before the send fails with an
+ * actionable error, rather than holding the tool for the whole capture window.
+ * The capture keeps listening in the background, so a retry right after
+ * reloading the Teams tab finds the token.
+ */
+export const DEFAULT_TOKEN_WAIT_MS = 8_000;
+
 export interface SharePointUploaderOptions {
   /** Fetch for the pre-authenticated upload-session url (no bearer). */
   fetchImpl?: typeof fetch;
+  /** Fail the first SharePoint call for a destination after this long (default {@link DEFAULT_TOKEN_WAIT_MS}; 0 = no limit). */
+  tokenWaitMs?: number;
+}
+
+/** The error for a SharePoint token that did not arrive: what happened, and what to do. */
+function noTokenError(why: string): McpToolError {
+  return new McpToolError(`Could not get a SharePoint token to upload the attachment (${why}).`, {
+    kind: 'no_credential',
+    hint:
+      'Nothing was sent. Reload your signed-in Teams tab in the browser paired with the ContextMint Bridge (the token is ' +
+      'captured from the page load), then retry the send straight away. A local install has no other upload route; ' +
+      'to avoid it, put a link to the file in the message instead.',
+  });
 }
 
 export class SharePointUploader implements AttachmentUploader {
   readonly #sp: SharePointRequester;
   readonly #fetchImpl: typeof fetch;
+  readonly #tokenWaitMs: number;
   /** Library per destination: one discovery per process. */
   readonly #drives = new Map<string, Promise<{ id: string; webUrl: string }>>();
 
   constructor(sp: SharePointRequester, opts: SharePointUploaderOptions = {}) {
     this.#sp = sp;
     this.#fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.#tokenWaitMs = opts.tokenWaitMs ?? DEFAULT_TOKEN_WAIT_MS;
+  }
+
+  /**
+   * The destination's first request, where a missing SharePoint token shows up:
+   * bounded by `tokenWaitMs`, and a capture failure (a plain Error) becomes an
+   * actionable error. A typed error from the requester passes through.
+   */
+  async #firstRequest(url: string, init: { method: string }): Promise<{ status: number; body: string }> {
+    const call = this.#sp.spRequest(url, init);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      if (this.#tokenWaitMs <= 0) return await call;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(noTokenError(`none arrived within ${Math.round(this.#tokenWaitMs / 1000)} s`)), this.#tokenWaitMs);
+      });
+      return await Promise.race([call, timeout]);
+    } catch (err) {
+      if (err instanceof McpToolError) throw err;
+      throw noTokenError(err instanceof Error && err.message !== '' ? err.message : String(err));
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      call.catch(() => {});
+    }
   }
 
   async upload(dest: Destination, file: { fileName: string; mimeType: string; bytes: Uint8Array }): Promise<UploadedFile> {
@@ -255,7 +302,7 @@ export class SharePointUploader implements AttachmentUploader {
       dest.kind === 'onedrive'
         ? `https://${dest.host}/_api/v2.0/me/drive?$select=id,webUrl`
         : `${dest.siteUrl}/_api/v2.0/drive?$select=id,webUrl`;
-    const r = await this.#sp.spRequest(url, { method: 'GET' });
+    const r = await this.#firstRequest(url, { method: 'GET' });
     if (r.status < 200 || r.status >= 300) {
       throw await this.#refused(r.status, `find ${describeDest(dest)}`, writeScopeFor(dest));
     }

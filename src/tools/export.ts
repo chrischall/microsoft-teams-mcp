@@ -44,6 +44,8 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
   currentCallSignal,
+  errorKindOf,
+  errorStatusOf,
   McpToolError,
   reportProgress,
   throwIfCancelled,
@@ -71,6 +73,7 @@ import {
 } from '../model.js';
 import { AmbiguousConversationError, ambiguousResult, arrivalMs, listedResolver } from './conversation.js';
 import { wrapApiError } from './errors.js';
+import { exportEnvFor, EXPORT_DIRS_ENV } from './export-dest.js';
 import {
   EXPORT_EXT,
   EXPORT_FORMATS,
@@ -80,7 +83,7 @@ import {
   type ExportFormat,
   type ExportHeader,
 } from './export-format.js';
-import { exportAttachments, type ExportMessage, type WrittenAttachment } from './export-attachments.js';
+import { exportAttachments, type ExportMessage, type UnsavedAttachment, type WrittenAttachment } from './export-attachments.js';
 import { takePage, type FromPosition } from './from.js';
 import { conversationName, enrichTitles } from './titles.js';
 import { resolveTimeZone, tzArg } from './timezone.js';
@@ -110,6 +113,8 @@ export const RATE_LIMIT_RETRY_MS = [2_000, 4_000, 8_000] as const;
 const RESULT_FILES_CAP = 50;
 /** Errors listed in the result; the manifest file lists them all. */
 const RESULT_ERRORS_CAP = 20;
+/** Unsaved attachments listed in the result (the manifest holds them all). */
+const RESULT_UNSAVED_CAP = 100;
 
 export const EXPORT_KINDS = ['chat', 'channel', 'meeting'] as const;
 type ExportKind = (typeof EXPORT_KINDS)[number];
@@ -150,6 +155,8 @@ const storedArgs = z
     conversations: conversationsArg.optional(),
     kinds: kindsArg.optional(),
     since: isoTimeArg('since'),
+    after: isoTimeArg('after'),
+    after_message_id: z.string().regex(/^\d+$/).optional(),
     until: isoTimeArg('until'),
     format: z.enum(EXPORT_FORMATS),
     attachments: z.boolean().optional(),
@@ -287,12 +294,23 @@ interface ExportError {
   conversation: { id: string; title: string };
   error: string;
   hint?: string;
+  /** Whether trying the same export again could succeed: false for a 403/404, true for a rate limit, server or network error. */
+  retryable: boolean;
+}
+
+/** A 408, 429, 5xx or a network failure may pass; any other status (a 403, a 404) will not. */
+function isRetryable(err: unknown): boolean {
+  const status = errorStatusOf(err);
+  if (status === undefined) return errorKindOf(err) === 'transport';
+  return status === 408 || status === 429 || status >= 500;
 }
 
 interface ExportInput {
   conversations?: string | string[];
   kinds?: ExportKind[];
   since?: string;
+  after?: string;
+  after_message_id?: string;
   until?: string;
   format?: ExportFormat;
   attachments?: boolean;
@@ -305,7 +323,7 @@ interface ExportInput {
 }
 
 /** Arguments that start an export, which a cursor already carries. */
-const STARTING_ARGS = ['conversations', 'kinds', 'since', 'until', 'format', 'attachments', 'sender_email', 'dest', 'tz'] as const;
+const STARTING_ARGS = ['conversations', 'kinds', 'since', 'after', 'after_message_id', 'until', 'format', 'attachments', 'sender_email', 'dest', 'tz'] as const;
 
 async function runExport(
   { chatsvc, sharepoint, substrate }: ExportDeps,
@@ -330,16 +348,24 @@ async function runExport(
     ...(input.conversations !== undefined ? { conversations: input.conversations } : {}),
     ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
     ...(input.since !== undefined ? { since: input.since } : {}),
+    ...(input.after !== undefined ? { after: input.after } : {}),
+    ...(input.after_message_id !== undefined ? { after_message_id: input.after_message_id } : {}),
     ...(input.until !== undefined ? { until: input.until } : {}),
     format: input.format ?? 'jsonl',
     ...(input.attachments === true ? { attachments: true } : {}),
     ...(input.sender_email === true ? { sender_email: true } : {}),
     ...(input.tz !== undefined ? { tz: input.tz } : {}),
   };
-  const since = args.since !== undefined ? parseIsoTime(args.since) : undefined;
+  // `after` and `after_message_id` are exclusive: the bound is the next millisecond (a message id IS its arrival ms).
+  const lowerBounds = [
+    args.since !== undefined ? parseIsoTime(args.since) : undefined,
+    args.after !== undefined ? parseIsoTime(args.after) + 1 : undefined,
+    args.after_message_id !== undefined ? Number(args.after_message_id) + 1 : undefined,
+  ].filter((t): t is number => t !== undefined);
+  const since = lowerBounds.length > 0 ? Math.max(...lowerBounds) : undefined;
   const until = args.until !== undefined ? parseIsoTime(args.until) : undefined;
   if (since !== undefined && until !== undefined && since > until) {
-    throw new McpToolError('since is after until.', { hint: 'Pass a since at or before until.' });
+    throw new McpToolError('since (or after) is after until.', { hint: 'Pass a since / after at or before until.' });
   }
   const timeZone = resolveTimeZone(args.tz);
   // Markdown renders no sender email, so the lookups (which can hold the call
@@ -389,6 +415,7 @@ async function runExport(
     envVar: EXPORT_OUTPUT_ENV,
     baseName: 'teams-export',
     ...(input.dest !== undefined ? { dest: input.dest } : {}),
+    env: exportEnvFor(input.dest ?? resume?.dir),
     ...(resume !== undefined ? { exportId: resume.exportId, part: resume.part } : {}),
     ...(resume?.dir !== undefined ? { existingDir: resume.dir } : {}),
     ...(opts.fetchImpl !== undefined ? { fetchImpl: opts.fetchImpl } : {}),
@@ -407,6 +434,8 @@ async function runExport(
   const files: WrittenFile[] = [];
   const errors: ExportError[] = [];
   const attachmentsWritten: WrittenAttachment[] = [];
+  const attachmentsUnsaved: UnsavedAttachment[] = [];
+  let newestMessage: { time: string; message_id: string } | undefined;
   let attachmentsSkipped = 0;
   let written = 0;
   let oldest: string | undefined;
@@ -467,6 +496,7 @@ async function runExport(
         conversation: { id, title: titled.title },
         error: e.message,
         ...(e.hint !== undefined ? { hint: e.hint } : {}),
+        retryable: isRetryable(err),
       });
       if (stopsExport(err)) {
         hasMore = true;
@@ -491,6 +521,7 @@ async function runExport(
           `Only the newest ${EXPORT_MAX_RAW} messages of this conversation could be read; older ones were not ` +
           'exported.',
         hint: 'Export it again with a later since to cover the rest in a separate export.',
+        retryable: false,
       });
     }
     if (page.length > 0) {
@@ -507,6 +538,7 @@ async function runExport(
         messages = got.messages;
         attachmentsWritten.push(...got.written);
         attachmentsSkipped += got.skipped;
+        attachmentsUnsaved.push(...got.unsaved);
       }
       const { participants: _named, ...named } = conversationName(titled);
       const conversation: ExportConversation = {
@@ -529,7 +561,10 @@ async function runExport(
       const first = messages[0].time;
       const last = messages.at(-1)!.time;
       if (oldest === undefined || first < oldest) oldest = first;
-      if (newest === undefined || last > newest) newest = last;
+      if (newest === undefined || last > newest) {
+        newest = last;
+        newestMessage = { time: last, message_id: messages.at(-1)!.id };
+      }
     }
     if (has_more) {
       hasMore = true;
@@ -586,7 +621,9 @@ async function runExport(
         ...(attachmentsWritten.length > 0 ? { attachments: attachmentsWritten } : {}),
         counts,
         ...(span !== undefined ? { span } : {}),
+        ...(newestMessage !== undefined ? { newest: newestMessage } : {}),
         has_more: hasMore,
+        ...(attachmentsUnsaved.length > 0 ? { attachments_unsaved: attachmentsUnsaved } : {}),
         ...(errors.length > 0 ? { errors } : {}),
       },
       null,
@@ -608,6 +645,10 @@ async function runExport(
     ...(files.length > RESULT_FILES_CAP ? { files_truncated: files.length - RESULT_FILES_CAP } : {}),
     counts,
     ...(span !== undefined ? { span } : {}),
+    // Where to start the next sync from: pass newest.time as `after`, or newest.message_id as `after_message_id`.
+    ...(newestMessage !== undefined ? { newest: newestMessage } : {}),
+    ...(attachmentsUnsaved.length > 0 ? { attachments_unsaved: attachmentsUnsaved.slice(0, RESULT_UNSAVED_CAP) } : {}),
+    ...(attachmentsUnsaved.length > RESULT_UNSAVED_CAP ? { attachments_unsaved_truncated: attachmentsUnsaved.length - RESULT_UNSAVED_CAP } : {}),
     has_more: hasMore,
     ...(cursor !== undefined ? { cursor } : {}),
     ...(errors.length > 0 ? { errors: errors.slice(0, RESULT_ERRORS_CAP) } : {}),
@@ -634,7 +675,9 @@ export function registerExportTools(
         'result holds no message content: only where the files are (on a local install, absolute paths in a ' +
         `fresh folder under dest, else ${EXPORT_OUTPUT_ENV}, else ~/Downloads/${EXPORT_SERVER_NAME}; on a hosted ` +
         'install, a signed download link to a zip that expires, url_expires_at), each file\'s size and record ' +
-        'count, counts, the time span, errors, and has_more / cursor. One file per conversation, named after it ' +
+        'count, counts, the time span, newest ({ time, message_id }: pass it as after / after_message_id next ' +
+        'time so a sync never re-exports its last message), attachments_unsaved (every attachment named but not ' +
+        'saved, with why), errors (each with the conversation id and title and a retryable flag), and has_more / cursor. One file per conversation, named after it ' +
         '(an untitled group chat after its participants), plus a manifest; JSONL by default (a header record ' +
         'with the export\'s details and an untrusted-content note, then one record per message, oldest first, ' +
         'each with its conversation\'s id, kind, title, team and — for chats — participants), or format ' +
@@ -673,6 +716,18 @@ export function registerExportTools(
         since: isoTimeArg('since').describe(
           'Only messages that arrived at or after this ISO 8601 date/time (UTC when it names no zone). Default: all history.',
         ),
+        after: isoTimeArg('after').describe(
+          'Only messages that arrived strictly after this ISO 8601 date/time (exclusive, unlike since). Pass the ' +
+            "previous export's newest.time so a sync never re-exports the last message it already has.",
+        ),
+        after_message_id: z
+          .string()
+          .regex(/^\d+$/, 'after_message_id must be a message id (digits)')
+          .optional()
+          .describe(
+            "Only messages that arrived after this message id (exclusive; a Teams message id is its arrival time in " +
+              "milliseconds), e.g. the previous export's newest.message_id. Combines with since / after by taking the latest bound.",
+          ),
         until: isoTimeArg('until').describe('Only messages that arrived at or before this ISO 8601 date/time. Default: now.'),
         format: z
           .enum(EXPORT_FORMATS)
@@ -693,7 +748,8 @@ export function registerExportTools(
           .optional()
           .describe(
             `Local install only: the folder to create the export folder in (under ${EXPORT_OUTPUT_ENV} when set, ` +
-              'else under ~/Downloads, ~/Documents or ~/Desktop). Default: ' +
+              'else under ~/Downloads, ~/Documents, ~/Desktop, the OS temp folder or any git checkout / worktree under ' +
+              `your home folder; ${EXPORT_DIRS_ENV} adds more folders). Default: ` +
               `${EXPORT_OUTPUT_ENV}, else ~/Downloads/${EXPORT_SERVER_NAME}.`,
           ),
         cursor: z

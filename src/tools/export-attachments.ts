@@ -49,10 +49,21 @@ export interface WrittenAttachment {
   message_id: string;
 }
 
+/** An attachment a message names that the export could not save. */
+export interface UnsavedAttachment {
+  conversation: string;
+  message_id: string;
+  /** What teams_get_attachment takes as `ref`: an inline image's ref, a shared file's name. */
+  ref: string;
+  name: string;
+  reason: string;
+}
+
 export interface AttachmentOutcome {
   messages: ExportMessage[];
   written: WrittenAttachment[];
   skipped: number;
+  unsaved: UnsavedAttachment[];
 }
 
 const IMAGE_EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' };
@@ -151,5 +162,17 @@ export async function exportAttachments(
       skipped++;
     }
   });
-  return { messages: out, written, skipped };
+  const unsaved: UnsavedAttachment[] = [];
+  for (const job of jobs) {
+    const reasonSkipped = ('image' in job ? job.image : job.file).skipped;
+    if (reasonSkipped === undefined) continue;
+    unsaved.push({
+      conversation: conversationId,
+      message_id: job.message.id,
+      ref: 'image' in job ? job.image.ref : job.file.name,
+      name: 'image' in job ? `image-${job.image.ref}` : job.file.name,
+      reason: reasonSkipped,
+    });
+  }
+  return { messages: out, written, skipped, unsaved };
 }

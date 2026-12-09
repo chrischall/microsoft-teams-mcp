@@ -28,6 +28,7 @@ import { registerMeetingChatTools } from '../src/tools/meeting-chat.js';
 import { registerUploadSlotTools } from '../src/tools/upload-slots.js';
 import { registerProfileTools } from '../src/tools/profile.js';
 import { registerChatMembersTools } from '../src/tools/chat-members.js';
+import { strictServer } from '../src/strict-args.js';
 import type { AttachmentUploader } from '../src/file-upload.js';
 
 export async function servedTools() {
@@ -43,7 +44,8 @@ export async function servedTools() {
     sharepoint: { downloadFile: async () => ({ mimeType: '', data: Buffer.alloc(0), size: 0 }) } as unknown as SharePointClient,
   };
 
-  return listRegisteredTools((server: McpServer) => {
+  return listRegisteredTools((rawServer: McpServer) => {
+    const server = strictServer(rawServer);
     registerChatTools(server, deps);
     registerChannelTools(server, deps);
     registerConversationTools(server, deps);

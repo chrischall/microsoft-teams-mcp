@@ -308,7 +308,7 @@ Everything is optional — by default the token is captured from your browser.
 | `TEAMS_OPEN_TEAMS_TAB` | `false` to never open the Teams web app in a browser tab when a chat-service token capture starts. Defaults to on for a local install: a capture only sees a request the Teams page makes while it waits, and a freshly loading Teams tab makes one at once, so `https://teams.cloud.microsoft/` opens in your default browser (or `TEAMS_BROWSER`) at most once per 10 minutes. Never on a hosted install. |
 | `TEAMS_OPEN_SIGNIN_TAB` | `false` to never open a shared file's link in a browser tab. Defaults to on: when a shared SharePoint file is on a host the browser has no session for (it gets SharePoint's sign-in page), the file's link opens once per host in your default browser (or `TEAMS_BROWSER`) so the browser signs in there, and the download is retried for up to 30s. The tab is left open. Local installs only. |
 | `TEAMS_BROWSER` | The browser those tabs open in: the one the ContextMint Bridge runs in, when it is not your default browser (e.g. Edge at work). On macOS an app name (`Microsoft Edge`, `Google Chrome`); on Windows/Linux the browser's executable (full path, or a name on `PATH` such as `microsoft-edge`). Unset: the system default browser. Local installs only. |
-| `TEAMS_UPLOAD_DIRS` | Folders (separated by `:`; `;` on Windows) that `attachments` may read local files from. Defaults to your home folder. Hidden files and folders, directories and symlinks are refused either way. Local installs only. |
+| `TEAMS_UPLOAD_DIRS` | Folders (separated by `:`; `;` on Windows) that `attachments` may read local files from. Defaults to your home folder and the OS temp folder (where agent tools such as opencode stage files). Hidden files and folders, directories and symlinks are refused either way. Local installs only. |
 | `TEAMS_ONEDRIVE_HOST` | Your OneDrive host (e.g. `contoso-my.sharepoint.com`), where files attached in a chat are uploaded. Defaults to the OneDrive host of a SharePoint host the server already knows (one a shared file was fetched from); set it if a send says it cannot tell which OneDrive to use. |
 | `TEAMS_TOKEN_FILE` | Where the captured token is cached. Defaults to `~/.microsoft-teams-mcp/token.json`. |
 | `TEAMS_RECAP_TOKEN_FILE` | Where the captured meeting-recap token is cached. Defaults to `~/.microsoft-teams-mcp/recap-token.json`. `TEAMS_TOKEN_CACHE=false` keeps it in memory too. |
@@ -318,6 +318,7 @@ Everything is optional — by default the token is captured from your browser.
 | `TEAMS_LINK_PATTERNS` | Auto-link ticket keys in `format: "markdown"` messages. A JSON array of `{"pattern": "<regex>", "url": "<URL>"}` entries, where `$0` (and `$1`…) in the URL is the match (URL-encoded) — e.g. `[{"pattern":"(DATA\|MSC)-[0-9]+","url":"https://example.atlassian.net/browse/$0"}]`. A key becomes `[KEY](url)` outside code spans, code blocks, existing links and URLs, and not inside a longer word; the preview's `html` shows it. Unset means off; a malformed value is an error naming it. |
 | `TEAMS_TIME_ZONE` | Default IANA time zone (e.g. `America/New_York`) for the `tz` argument of `teams_list_messages` and `teams_list_unread_messages`: each message then carries `time_local` (ISO 8601 with offset) next to its UTC `time`. Unset means no `time_local` unless `tz` is passed; a name `Intl` does not know is reported as an error. |
 | `TEAMS_OUTPUT_DIR` | Folder `teams_export_messages` (and `teams_get_transcript` with `save`, and `teams_get_attachment` with `save`, for a file over 10 MiB, or for the original of a converted PDF, workbook or deck) writes into (each export gets its own timestamped subfolder). Defaults to `~/Downloads/microsoft-teams-mcp`. When set, a per-call `dest` must lie inside it; when unset, `dest` must be under `~/Downloads`, `~/Documents` or `~/Desktop`. |
+| `TEAMS_EXPORT_DIRS` | Extra folders (separated by ':' on macOS/Linux, ';' on Windows) that a per-call dest of teams_export_messages / teams_get_attachment (save) may be inside, beside the defaults. Unset TEAMS_OUTPUT_DIR also allows the OS temp folder and any git checkout or worktree under your home folder (never a hidden folder inside one, and a checkout inside a hidden folder only when it is a linked worktree). |
 | `TEAMS_MAX_DOWNLOAD_BYTES` | Largest shared file `teams_get_attachment` downloads, in bytes (a file over 25 MiB is saved to `TEAMS_OUTPUT_DIR`, or returned as a link when hosted, rather than read into the result). Defaults to 1 GiB locally; a call's `max_bytes` overrides it. Hosted installs default to 100 MiB and return a download link. |
 | `TEAMS_WS_PORT` | fetchproxy concentrator port. Unset, the bridge uses `FETCHPROXY_WS_PORT` if set, else `37149`, the fleet-wide shared port. |
 | `FETCHPROXY_WS_HOST` | Bind interface for the bridge (default `127.0.0.1`; a literal IP only, anything else is ignored). Keep on loopback — it exists for ONE topology: a hosted child in its own network namespace. |
@@ -645,7 +646,10 @@ Everything is optional — by default the token is captured from your browser.
   returned as its contents — an image as the image, anything else as an embedded
   resource carrying the bytes. `save: true` writes it to a fresh file under
   `TEAMS_OUTPUT_DIR` (else `~/Downloads/microsoft-teams-mcp`) and returns its
-  `path` instead. `ref` matches ignoring case, and a file without its extension.
+  `path` instead; `dest` saves into that folder instead (a git worktree's inbox, say; same
+  allowed folders as an export's `dest`), and a file already saved there with the same
+  name and bytes is not saved again: its `path` comes back with `alreadySaved: true`.
+  `ref` matches ignoring case, and a file without its extension.
   A shared file over 25 MiB is never read into the result: it is downloaded
   **once** and handed over unconverted, with a `note` — saved to that folder on
   a local install, a download link on a hosted one — up to `max_bytes`
@@ -794,6 +798,13 @@ Everything is optional — by default the token is captured from your browser.
   searched for recordings. Teams' copy expires after some weeks (verified: about
   four): an expired transcript is an error naming that, never a silent switch
   to another recording.
+- `teams_export_messages` sync fields: `after` (exclusive) / `after_message_id` take the
+  previous result's `newest` (`{ time, message_id }`) so a sync never re-exports
+  the last message it has; `attachments_unsaved` lists every attachment named but
+  not saved (`conversation`, `message_id`, `ref`, `name`, `reason`); each entry of
+  `errors` has the conversation `id` and `title` and `retryable` (false for a
+  403/404). `dest` may be inside a git checkout or worktree under your home
+  folder, the OS temp folder, or a `TEAMS_EXPORT_DIRS` folder.
 - `teams_export_messages` — bulk-export chats and channels to files, so thousands of
   messages can be archived or searched with shell tools without any of them
   entering the conversation: the result is only a manifest (where the files
@@ -968,8 +979,8 @@ Everything is optional — by default the token is captured from your browser.
   `attachments` sends files with the message — up to 10, each at most
   100 MiB, any type — and `text` may then be left out. Each item is exactly
   one of `{ path }` (a local file: absolute or `~/…`, inside your home
-  folder or a `TEAMS_UPLOAD_DIRS` folder; directories, hidden files and
-  symlinks are refused; refused on the hosted connector), `{ blobKey }`
+  folder or the OS temp folder (or the `TEAMS_UPLOAD_DIRS` folders instead);
+  directories, hidden files and symlinks are refused; refused on the hosted connector), `{ blobKey }`
   (the hosted connector: from `teams_upload_slots`) or `{ inline:
   { filename, contentBase64, mimeType? } }` (small files), each with an
   optional `name` to show. In a chat the files go to your OneDrive's
