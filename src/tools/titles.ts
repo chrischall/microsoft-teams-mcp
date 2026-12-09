@@ -50,6 +50,7 @@ import {
   summariseAll,
   type ConversationKind,
   type ConversationSummary,
+  type MatchReason,
 } from '../model.js';
 
 /** Recent messages read per untitled chat. */
@@ -245,6 +246,12 @@ export interface ConversationName {
   kind: ConversationKind;
   title: string;
   team?: string;
+  /** A channel's team name, team id and own name: what tells two channels titled "General" apart. */
+  teamName?: string;
+  teamId?: string;
+  channelName?: string;
+  /** How a name argument matched this conversation (id, title, team, participant); absent for a conversation not found by a name. */
+  matched_by?: MatchReason;
   participants?: string[];
 }
 
@@ -254,12 +261,18 @@ export function participantsOf(s: Pick<ConversationSummary, 'participants'>): { 
 }
 
 /** The naming fields of a (titled) summary, for a result that carries a conversation by id. */
-export function conversationName(s: Pick<ConversationSummary, 'id' | 'kind' | 'title' | 'team' | 'participants'>): ConversationName {
+export function conversationName(
+  s: Pick<ConversationSummary, 'id' | 'kind' | 'title' | 'team' | 'participants'> &
+    Partial<Pick<ConversationSummary, 'teamName' | 'teamId' | 'channelName' | 'matched_by'>>,
+): ConversationName {
   return {
     id: s.id,
     kind: s.kind,
     title: s.title,
-    ...(s.team !== undefined ? { team: s.team } : {}),
+    ...(s.team !== undefined ? { team: s.team, teamName: s.teamName ?? s.team } : {}),
+    ...(s.teamId !== undefined ? { teamId: s.teamId } : {}),
+    ...(s.channelName !== undefined ? { channelName: s.channelName } : {}),
+    ...(s.matched_by !== undefined ? { matched_by: s.matched_by } : {}),
     ...participantsOf(s),
   };
 }

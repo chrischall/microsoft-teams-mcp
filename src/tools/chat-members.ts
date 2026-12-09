@@ -11,15 +11,16 @@
  * answer is "unknown", never a guessed "false".
  */
 import type { McpServer } from '@modelcontextprotocol/server';
-import { messageOf, toolAnnotations } from '@chrischall/mcp-utils';
+import { toolAnnotations } from '@chrischall/mcp-utils';
 import { z } from 'zod';
 import type { TeamsDeps } from '../deps.js';
-import { lookupProfiles, MAX_PROFILES } from '../profile.js';
+import { MAX_PROFILES } from '../profile.js';
 import { AmbiguousConversationError, ambiguousResult, resolveListed } from './conversation.js';
 import { wrapApiError } from './errors.js';
 import { workMeta } from './hints.js';
 import {
   CHANNEL_REASON,
+  nameFromDirectory,
   namedMemberList,
   namesFromListing,
   participantFields,
@@ -98,9 +99,11 @@ export function registerChatMembersTools(
         '(id, kind, title, team), participants_available, members: [{ mri, role, name, email, you }] (named members ' +
         'by name, then unnamed ones; you marks the signed-in user), member_count, participants (everyone but the ' +
         'user with a known name), participants_unnamed, checks, fetched_at }. Names come from the chat\'s recent ' +
-        "senders and the user's 1:1s; a member none of them names has an mri only. resolve_names: true also asks " +
-        `the organisation's directory for every unnamed member (up to ${MAX_PROFILES}; it needs the Substrate ` +
-        'search token — if none is held, run any search in the Teams search box and retry), and adds emails. person ' +
+        "senders and the user's 1:1s; every member still unnamed is looked up in the organisation's directory by " +
+        `default (up to ${MAX_PROFILES}, batched and cached; resolve_names: false skips it). It needs the Substrate ` +
+        'search token — if none can be captured the members stay unnamed (participants_unnamed) and directory_error ' +
+        'says why; run any search in the Teams search box and retry. Bots and apps (MRIs starting 28:) are marked ' +
+        'bot: true, are never looked up and do not count as unnamed. person ' +
         `(one or up to ${MAX_CHECKS}) is an MRI, an email or a name ("Last, First" or "First Last"); each check says ` +
         'in_chat: true (with the matching members), false, or "unknown" (with a hint) when the member list is not ' +
         'available or a member has no known name — never a guessed false. A channel\'s members are its team\'s ' +
@@ -125,8 +128,8 @@ export function registerChatMembersTools(
           .boolean()
           .optional()
           .describe(
-            'Also ask the directory for members with no known name (and, to check an email, every member\'s email) ' +
-              '(default false).',
+            'Ask the directory for members with no known name (and, to check an email, every member\'s email); ' +
+              'default true. Pass false to skip the directory and use only the names the chats already show.',
           ),
       },
     },
@@ -156,28 +159,10 @@ export function registerChatMembersTools(
         const known = new Map((await knownPeople(chatsvc, me, summary.id)).map((k) => [k.mri.toLowerCase(), k.name]));
         let list = await namedMemberList(chatsvc, me, summary, known, namesFromListing(raw, me, [summary]));
         let directory_error: string | undefined;
-        if (resolve_names && list.available) {
-          const wantEmail = people.some(isEmail);
-          const ask = list.members.filter((m) => !m.you && (m.name === undefined || (wantEmail && m.email === undefined)));
-          const asked = ask.slice(0, MAX_PROFILES);
-          if (asked.length > 0) {
-            try {
-              const found = new Map<string, { name: string; email?: string }>();
-              for (const r of await lookupProfiles(asked.map((m) => m.mri), substrate)) {
-                if (r.status === 'found') found.set(r.profile.mri.toLowerCase(), { name: r.profile.displayName, email: r.profile.email });
-              }
-              list = {
-                available: true,
-                members: list.members.map((m) => {
-                  const hit = found.get(m.mri.toLowerCase());
-                  if (hit === undefined) return m;
-                  return { ...m, name: m.name ?? hit.name, ...(hit.email !== undefined ? { email: hit.email } : {}) };
-                }),
-              };
-            } catch (err) {
-              directory_error = messageOf(err);
-            }
-          }
+        if (resolve_names !== false) {
+          const named = await nameFromDirectory(list, substrate, { wantEmail: people.some(isEmail) });
+          list = named.list;
+          directory_error = named.error;
         }
 
         const { participants_source: _source, ...fields } = participantFields(list);
