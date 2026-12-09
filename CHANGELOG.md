@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.17.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.16.0...v0.17.0) (2026-12-09)
+
+
+### Features
+
+* **attachments:** save to a chosen folder without duplicates, sync exports from an exclusive bound, reject unknown arguments ([#178](https://github.com/chrischall/microsoft-teams-mcp/issues/178)) ([0b5ee94](https://github.com/chrischall/microsoft-teams-mcp/commit/0b5ee943f7be86c082b7a12234b932d2b498d511))
+* **read:** message links, kind/pick, deleted flags, team names and named chat members ([#176](https://github.com/chrischall/microsoft-teams-mcp/issues/176)) ([70d6585](https://github.com/chrischall/microsoft-teams-mcp/commit/70d6585c643fcc1ddd52be4f2376d94de434795d))
+* **send:** tables, header spacing, ticket links, [@everyone](https://github.com/everyone) and token-only confirm ([#179](https://github.com/chrischall/microsoft-teams-mcp/issues/179)) ([571cf91](https://github.com/chrischall/microsoft-teams-mcp/commit/571cf919fe4cda6598f9e66e28ace72360601948))
+
+
+### Bug Fixes
+
+* adopt mcp-utils 3.13 shared kit (brief view, mint hints, bridge port) ([#173](https://github.com/chrischall/microsoft-teams-mcp/issues/173)) ([f4f5f8a](https://github.com/chrischall/microsoft-teams-mcp/commit/f4f5f8a5493ec7776569f0bffbd02a9c9ab90f1b))
+* **read:** accept message links on teams.cloud.microsoft ([#181](https://github.com/chrischall/microsoft-teams-mcp/issues/181)) ([c7ee36b](https://github.com/chrischall/microsoft-teams-mcp/commit/c7ee36b314779b874002e92f45fb176bc3d30a64))
+
 ## [0.16.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.15.2...v0.16.0) (2026-12-04)
 
 
