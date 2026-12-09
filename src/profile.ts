@@ -65,6 +65,12 @@ export type ProfileResult =
 export interface LookupOptions {
   /** The name the user's chats know `mri` by, when the directory cannot be searched by id. */
   nameForMri?: (mri: string) => Promise<string | undefined>;
+  /**
+   * Force a fresh token capture on the first query (default true: a user's
+   * explicit lookup should retry after they run a Teams search). Background
+   * naming passes false, so it respects the capture cooldown and fails fast.
+   */
+  force?: boolean;
 }
 
 type Directory = Pick<SubstrateSearch, 'suggestPeople'>;
@@ -201,7 +207,7 @@ export async function lookupProfiles(queries: readonly string[], directory: Dire
   const [first, ...rest] = distinct;
   if (first !== undefined) {
     try {
-      results.set(first[0], await one(first[1], true));
+      results.set(first[0], await one(first[1], opts.force !== false));
     } catch (err) {
       throw directoryFailed(err);
     }

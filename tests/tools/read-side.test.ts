@@ -171,6 +171,17 @@ describe('teams_get_chat_members names everyone', () => {
     expect((data.members as any[]).find((m) => m.mri === BOT)).toMatchObject({ bot: true });
   });
 
+  it('never forces a token capture on the default naming path, and caches misses', async () => {
+    const ask = vi.fn(async (_t: string, _o?: { force?: boolean }) => [] as any[]);
+    const cs = chatsvc();
+    await run(ask, cs);
+    expect(ask).toHaveBeenCalled();
+    expect(ask.mock.calls.every(([, o]) => o?.force !== true)).toBe(true);
+    const first = ask.mock.calls.length;
+    await run(ask, cs);
+    expect(ask.mock.calls.length).toBe(first);
+  });
+
   it('caches directory answers across calls', async () => {
     const ask = vi.fn(async (t: string) => [{ mri: `8:orgid:${t}`, name: 'Cached Person' }]);
     const cs = chatsvc();

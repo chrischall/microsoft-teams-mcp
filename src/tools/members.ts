@@ -234,7 +234,8 @@ export function participantFields(list: MemberList, fallback?: readonly string[]
 type Directory = Pick<SubstrateSearch, 'suggestPeople'>;
 
 /** Directory answers by directory client, then lower-cased MRI: a person is asked for once. */
-const directoryCache = new WeakMap<object, Map<string, { name: string; email?: string }>>();
+/** Per directory client: each asked MRI's answer, or null when the directory had no such person. */
+const directoryCache = new WeakMap<object, Map<string, { name: string; email?: string } | null>>();
 
 /**
  * `list` with its unnamed members (bots excepted: they have no directory entry)
@@ -257,9 +258,17 @@ export async function nameFromDirectory(
   let error: string | undefined;
   if (ask.length > 0) {
     try {
-      for (const r of await lookupProfiles(ask.map((m) => m.mri), directory)) {
+      // Never forced: this runs on ordinary reads, so with no Substrate token it
+      // must fail fast inside the capture cooldown, not wait a capture window.
+      const found = await lookupProfiles(ask.map((m) => m.mri), directory, { force: false });
+      for (const r of found) {
         if (r.status === 'found') known.set(r.profile.mri.toLowerCase(), { name: r.profile.displayName, ...(r.profile.email !== undefined ? { email: r.profile.email } : {}) });
       }
+      // A person the directory answered for without a match is not asked again.
+      found.forEach((r, i) => {
+        const key = ask[i].mri.toLowerCase();
+        if (r.status !== 'error' && !known.has(key)) known.set(key, null);
+      });
     } catch (err) {
       error = messageOf(err);
     }
@@ -269,7 +278,7 @@ export async function nameFromDirectory(
       available: true,
       members: list.members.map((m) => {
         const hit = needs(m) ? known.get(m.mri.toLowerCase()) : undefined;
-        if (hit === undefined) return m;
+        if (hit === undefined || hit === null) return m;
         return { ...m, name: m.name ?? hit.name, ...(hit.email !== undefined ? { email: hit.email } : {}) };
       }),
     },
