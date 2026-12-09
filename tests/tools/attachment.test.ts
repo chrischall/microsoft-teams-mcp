@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTestHarness, parseToolResult } from '@chrischall/mcp-utils/test';
@@ -91,7 +91,7 @@ const BLOB_BASE = 'https://host.example/b/reg123';
 
 let outDir: string;
 beforeEach(() => {
-  outDir = mkdtempSync(join(tmpdir(), 'teams-attachment-'));
+  outDir = realpathSync(mkdtempSync(join(tmpdir(), 'teams-attachment-')));
   vi.stubEnv('TEAMS_OUTPUT_DIR', outDir);
   vi.stubEnv('MCP_BLOB_BASE_URL', '');
   vi.stubEnv('MCP_BLOB_SIGNING_KEY', '');
@@ -666,14 +666,63 @@ describe('teams_get_attachment with save', () => {
     expect(readFileSync(data.path as string)).toEqual(PNG_BYTES);
   });
 
-  it('never overwrites a file saved earlier', async () => {
+  it('does not save the same attachment twice: the repeat returns the existing path with alreadySaved', async () => {
     const args = { conversation: GROUP, message_id: String(TARGET), ref: FILE_NAME, save: true };
     const first = await call(chatsvcWith(), args, fakeSharepoint(docx()));
     const second = await call(chatsvcWith(), args, fakeSharepoint(docx()));
     const a = captionOf(first);
     const b = captionOf(second);
-    expect(b.path).not.toBe(a.path);
+    expect(a.alreadySaved).toBeUndefined();
+    expect(b).toMatchObject({ via: 'disk', path: a.path, alreadySaved: true });
+    expect(readdirSync(outDir)).toHaveLength(1);
+  });
+
+  it('does not save an inline image twice either', async () => {
+    const args = { conversation: GROUP, message_id: String(TARGET), ref: IMAGE_REF, save: true };
+    const a = captionOf(await call(chatsvcWith(), args));
+    const b = captionOf(await call(chatsvcWith(), args));
+    expect(b).toMatchObject({ path: a.path, alreadySaved: true });
+    expect(readdirSync(outDir)).toHaveLength(1);
+  });
+
+  it('never overwrites a different file that has the same name', async () => {
+    const args = { conversation: GROUP, message_id: String(TARGET), ref: FILE_NAME, save: true };
+    const first = captionOf(await call(chatsvcWith(), args, fakeSharepoint(docx())));
+    const other = Buffer.from('PK changed contents');
+    const second = captionOf(
+      await call(chatsvcWith(), args, fakeSharepoint(vi.fn().mockResolvedValue({ mimeType: DOCX_MIME, data: other, size: other.length }))),
+    );
+    expect(second.path).not.toBe(first.path);
+    expect(second.alreadySaved).toBeUndefined();
     expect(readdirSync(outDir)).toHaveLength(2);
+    expect(readFileSync(first.path as string)).toEqual(small);
+  });
+
+  it('dest saves into that folder (created if needed), and a repeat there is not duplicated', async () => {
+    const dest = join(outDir, 'worktree', 'inbox', 'teams');
+    const args = { conversation: GROUP, message_id: String(TARGET), ref: IMAGE_REF, save: true, dest };
+    const a = captionOf(await call(chatsvcWith(), args));
+    expect(a.path).toBe(join(dest, `${IMAGE_REF}.png`));
+    expect(readFileSync(a.path as string)).toEqual(PNG_BYTES);
+    const b = captionOf(await call(chatsvcWith(), args));
+    expect(b).toMatchObject({ path: a.path, alreadySaved: true });
+    expect(readdirSync(dest)).toHaveLength(1);
+  });
+
+  it('dest outside the folders exports may use is refused, writing nothing', async () => {
+    const result = await call(chatsvcWith(), { conversation: GROUP, message_id: String(TARGET), ref: IMAGE_REF, save: true, dest: '/etc' });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toMatch(/outside the (folders|directories)/);
+  });
+
+  it('dest accepts a git worktree under the home folder', async () => {
+    const wt = join(process.env.HOME!, 'wt');
+    mkdirSync(wt, { recursive: true });
+    writeFileSync(join(wt, '.git'), 'gitdir: /elsewhere\n');
+    vi.stubEnv('TEAMS_OUTPUT_DIR', '');
+    const result = await call(chatsvcWith(), { conversation: GROUP, message_id: String(TARGET), ref: IMAGE_REF, save: true, dest: join(wt, 'out') });
+    expect(result.isError).toBeFalsy();
+    expect(captionOf(result).path).toBe(join(realpathSync(wt), 'out', `${IMAGE_REF}.png`));
   });
 
   it('hands back a download link instead when hosted, since the server disk is unreachable', async () => {
@@ -741,6 +790,15 @@ describe('teams_get_attachment hands a large shared file over on disk', () => {
     expect(data.path).not.toBe(join(outDir, 'Example plan.docx'));
     expect(readFileSync(join(outDir, 'Example plan.docx'), 'utf8')).toBe('older');
     expect(readFileSync(String(data.path), 'utf8')).toBe('new');
+  });
+
+  it('a repeat save of the same large file returns the existing path, alreadySaved, and cleans up the new download', async () => {
+    const bytes = Buffer.from('pretend-51-MB-workbook');
+    const first = captionOf(await call(chatsvcWith(), { ...fileArgs, save: true, convert: 'none' }, fakeSharepoint(onDisk(bytes))));
+    const second = captionOf(await call(chatsvcWith(), { ...fileArgs, save: true, convert: 'none' }, fakeSharepoint(onDisk(bytes))));
+    expect(second).toMatchObject({ path: first.path, alreadySaved: true });
+    expect(readdirSync(outDir)).toHaveLength(1);
+    expect(existsSync(join(tmp, 'download.bin'))).toBe(false);
   });
 
   it('without save, a file over the read cap is saved rather than refused, saying conversion was skipped', async () => {

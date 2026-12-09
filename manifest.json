@@ -54,6 +54,7 @@
         "TEAMS_MAX_DOWNLOAD_BYTES": "${user_config.max_download_bytes}",
         "TEAMS_MCPS_REGION": "${user_config.mcps_region}",
         "TEAMS_TIME_ZONE": "${user_config.time_zone}",
+        "TEAMS_EXPORT_DIRS": "${user_config.export_dirs}",
         "TEAMS_OUTPUT_DIR": "${user_config.output_dir}",
         "MCP_CONFIRM_MODE": "${user_config.confirm_mode}",
         "MCP_CONFIRM_ELICITATION": "${user_config.confirm_elicitation}",
@@ -139,7 +140,7 @@
     "upload_dirs": {
       "type": "string",
       "title": "Attachment folders (optional)",
-      "description": "Optional. Folders (separated by ':' on macOS/Linux, ';' on Windows) that teams_send_message / teams_edit_message may attach local files from. Defaults to your home folder; hidden files and folders are refused either way.",
+      "description": "Optional. Folders (separated by ':' on macOS/Linux, ';' on Windows) that teams_send_message / teams_edit_message may attach local files from. Defaults to your home folder and the OS temp folder (where agent tools such as opencode stage files, /private/var/folders/... on macOS); hidden files and folders are refused either way.",
       "required": false
     },
     "onedrive_host": {
@@ -188,6 +189,12 @@
       "type": "string",
       "title": "Time zone (optional)",
       "description": "Optional. Default IANA time zone (e.g. America/New_York) for the tz argument of teams_list_messages and teams_list_unread_messages: each message then carries time_local next to its UTC time. Leave blank for UTC only.",
+      "required": false
+    },
+    "export_dirs": {
+      "type": "string",
+      "title": "Extra export folders (optional)",
+      "description": "Optional. Extra folders (separated by ':' on macOS/Linux, ';' on Windows) that a per-call dest of teams_export_messages / teams_get_attachment (save) may be inside, beside the defaults. Unset TEAMS_OUTPUT_DIR also allows the OS temp folder and any git checkout or worktree under your home folder.",
       "required": false
     },
     "output_dir": {

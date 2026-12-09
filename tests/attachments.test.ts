@@ -86,11 +86,23 @@ describe('resolveAttachments — local paths', () => {
     await expect(resolve([{ path: join(dir, 'folder') }])).rejects.toThrow(/is a directory/i);
   });
 
-  it('refuses a path outside the home folder', async () => {
-    const outside = mkdtempSync(join(tmpdir(), 'outside-'));
-    const p = join(outside, 'x.txt');
+  it('refuses a path outside the home and temp folders', async () => {
+    await expect(resolve([{ path: '/etc/hosts' }])).rejects.toThrow(/outside/i);
+  });
+
+  it('accepts a file in the OS temp folder by default (where agent tools stage files)', async () => {
+    const staged = mkdtempSync(join(tmpdir(), 'staged-'));
+    const p = join(staged, 'table.png');
     writeFileSync(p, 'x');
-    await expect(resolve([{ path: p }])).rejects.toThrow(/outside/i);
+    const [f] = await resolve([{ path: p }]);
+    expect(f.fileName).toBe('table.png');
+  });
+
+  it('refuses the temp folder once TEAMS_UPLOAD_DIRS names other folders', async () => {
+    const staged = mkdtempSync(join(tmpdir(), 'staged-'));
+    const p = join(staged, 'table.png');
+    writeFileSync(p, 'x');
+    await expect(resolve([{ path: p }], { TEAMS_UPLOAD_DIRS: '/nonexistent-allowed' })).rejects.toThrow(/outside/i);
   });
 
   it('accepts a path outside home when TEAMS_UPLOAD_DIRS allows its directory', async () => {
@@ -163,8 +175,8 @@ describe('resolveAttachments — inline and blob', () => {
 });
 
 describe('attachmentRoots', () => {
-  it('defaults to the home folder', () => {
-    expect(attachmentRoots({})).toEqual([homedir()]);
+  it('defaults to the home folder and the OS temp folder (where agent tools write, e.g. /private/var/folders/... on macOS)', () => {
+    expect(attachmentRoots({})).toEqual([homedir(), tmpdir()]);
   });
 
   it('takes TEAMS_UPLOAD_DIRS, path-delimiter separated, instead', () => {

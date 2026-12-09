@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { runMcp, loadDotenvSafely } from '@chrischall/mcp-utils';
+import { runMcp, loadDotenvSafely, type ToolRegistrar } from '@chrischall/mcp-utils';
 import { VERSION } from './version.js';
 import { ChatServiceClient } from './chatsvc.js';
 import { SharePointClient } from './sharepoint.js';
 import { SubstrateClient } from './substrate.js';
 import { RecapClient } from './recap.js';
 import type { TeamsDeps } from './deps.js';
+import { strictArgs } from './strict-args.js';
 import { registerChatTools } from './tools/chat.js';
 import { registerChannelTools } from './tools/channels.js';
 import { registerConversationTools } from './tools/conversation.js';
@@ -83,5 +84,6 @@ await runMcp({
     registerUploadSlotTools,
     registerHealthcheckTool,
     registerTokenStatusTool,
-  ],
+    // Every tool rejects an argument it does not declare (naming it and the valid ones).
+  ].map((register) => strictArgs(register as ToolRegistrar<TeamsDeps>)),
 });

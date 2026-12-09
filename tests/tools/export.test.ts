@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createTestHarness, parseToolResult } from '@chrischall/mcp-utils/test';
@@ -672,6 +672,29 @@ describe('teams_export_messages attachments', () => {
     expect(rec.attachments.files[0].path).toBeUndefined();
   });
 
+  it('lists every attachment it could not save, with where it came from and why', async () => {
+    const forbidden = new McpToolError('SharePoint returned HTTP 403.', { status: 403, kind: 'http' });
+    const noLink = { fileName: 'Loose.txt', fileType: 'txt' };
+    const fetchImage = vi.fn().mockRejectedValue(new McpToolError('The image store returned HTTP 404.', { status: 404, kind: 'http' }));
+    const chatsvc = attChatsvc([withAttachments(T0, [1], [PLAN, noLink])], fetchImage);
+    const out = payload(
+      (await call(chatsvc, { conversations: ATT, attachments: true }, noSleep, fakeSharepoint(vi.fn().mockRejectedValue(forbidden)))).data!,
+    );
+    expect(out.attachments_unsaved).toHaveLength(3);
+    expect(out.attachments_unsaved).toEqual(
+      expect.arrayContaining([
+        { conversation: ATT, message_id: String(T0), ref: 'Plan.docx', name: 'Plan.docx', reason: expect.stringMatching(/cannot open this file/) },
+        { conversation: ATT, message_id: String(T0), ref: 'Loose.txt', name: 'Loose.txt', reason: expect.stringMatching(/no download link/i) },
+        { conversation: ATT, message_id: String(T0), ref: imageRef(1), name: expect.stringContaining(imageRef(1)), reason: expect.stringMatching(/404/) },
+      ]),
+    );
+  });
+
+  it('omits attachments_unsaved when everything was saved', async () => {
+    const out = payload((await call(attChatsvc(), { conversations: ATT, attachments: true }, noSleep, fakeSharepoint(okDownload()))).data!);
+    expect(out.attachments_unsaved).toBeUndefined();
+  });
+
   it('skips what the image store returns that is not an image', async () => {
     const fetchImage = vi.fn().mockResolvedValue({ mimeType: 'text/html', data: Buffer.from('<html>') });
     const chatsvc = attChatsvc([withAttachments(T0, [1])], fetchImage);
@@ -799,5 +822,93 @@ describe('teams_export_messages sender identity', () => {
     const { data } = await exportWith({ conversations: ALPHA, sender_email: true }, substrate);
     expect(data!.counts).toMatchObject({ messages: 3 });
     expect(data!.sender_email_error).toMatchObject({ error: expect.stringContaining('disabled') });
+  });
+});
+
+describe('teams_export_messages conversation errors', () => {
+  const failing = (status: number) => new McpToolError(`Teams chat service returned HTTP ${status}.`, { status, kind: 'http' });
+
+  it('gives 403 and 404 errors the title, the id and retryable: false', async () => {
+    for (const status of [403, 404]) {
+      const { data } = await call(chatsvcWith(CONVS, { ...MESSAGES, [ALPHA]: failing(status) }));
+      const [err] = payload(data!).errors;
+      expect(err.conversation).toEqual({ id: ALPHA, title: 'Project Alpha' });
+      expect(err.retryable).toBe(false);
+    }
+  });
+
+  it('marks a server error retryable', async () => {
+    const { data } = await call(chatsvcWith(CONVS, { ...MESSAGES, [ALPHA]: failing(503) }));
+    expect(payload(data!).errors[0].retryable).toBe(true);
+  });
+});
+
+describe('teams_export_messages exclusive lower bound and newest', () => {
+  const bodies = (out: Record<string, any>) => lines(out.files[0].path).slice(1).map((m) => m.text);
+
+  it('after skips a message that arrived exactly then, where since keeps it', async () => {
+    const at = new Date(T0 + 2 * MIN).toISOString();
+    const since = payload((await call(chatsvcWith(), { conversations: ALPHA, since: at })).data!);
+    expect(bodies(since)).toEqual(['alpha mine', 'alpha three']);
+    const after = payload((await call(chatsvcWith(), { conversations: ALPHA, after: at })).data!);
+    expect(bodies(after)).toEqual(['alpha three']);
+  });
+
+  it('after_message_id is exclusive of that message', async () => {
+    const out = payload((await call(chatsvcWith(), { conversations: ALPHA, after_message_id: String(T0 + 2 * MIN) })).data!);
+    expect(bodies(out)).toEqual(['alpha three']);
+  });
+
+  it('a sync starting at the previous newest returns nothing already exported', async () => {
+    const first = payload((await call(chatsvcWith(), { conversations: ALPHA })).data!);
+    expect(first.newest).toEqual({ time: new Date(T0 + 3 * MIN).toISOString(), message_id: String(T0 + 3 * MIN) });
+    const again = payload((await call(chatsvcWith(), { conversations: ALPHA, after: first.newest.time })).data!);
+    expect(again.counts.messages).toBe(0);
+    expect(again.newest).toBeUndefined();
+    const byId = payload((await call(chatsvcWith(), { conversations: ALPHA, after_message_id: first.newest.message_id })).data!);
+    expect(byId.counts.messages).toBe(0);
+  });
+
+  it('newest is the latest message across conversations', async () => {
+    const out = payload((await call(chatsvcWith(), {})).data!);
+    expect(out.newest).toEqual({ time: new Date(T0 + 5 * MIN).toISOString(), message_id: String(T0 + 5 * MIN) });
+  });
+
+  it('combines with since by taking the later bound, and refuses a clash with a cursor', async () => {
+    const out = payload(
+      (await call(chatsvcWith(), { conversations: ALPHA, since: new Date(T0).toISOString(), after: new Date(T0 + 2 * MIN).toISOString() })).data!,
+    );
+    expect(bodies(out)).toEqual(['alpha three']);
+    const { result } = await call(chatsvcWith(), { cursor: 'x', after: new Date(T0).toISOString() });
+    expect(result.isError).toBe(true);
+  });
+});
+
+describe('teams_export_messages dest in a git worktree', () => {
+  it('writes into a worktree checkout under the home folder, and resumes there', async () => {
+    const wt = join(process.env.HOME!, 'wt', 'feature');
+    mkdirSync(join(wt, 'inbox'), { recursive: true });
+    writeFileSync(join(wt, '.git'), 'gitdir: /elsewhere\n');
+    vi.stubEnv('TEAMS_OUTPUT_DIR', '');
+    const { data, result } = await call(chatsvcWith(), { conversations: ALPHA, dest: join(wt, 'inbox'), max_items: 2 });
+    expect(result.isError).toBeFalsy();
+    const out = payload(data!);
+    expect(realpathSync(out.location).startsWith(realpathSync(wt))).toBe(true);
+    expect(out.has_more).toBe(true);
+    const next = await call(chatsvcWith(), { cursor: out.cursor });
+    expect(next.result.isError).toBeFalsy();
+    expect(realpathSync(payload(next.data!).location)).toBe(realpathSync(out.location));
+  });
+
+  it('honours TEAMS_EXPORT_DIRS and still refuses other places', async () => {
+    const extra = realpathSync(mkdtempSync(join(tmpdir(), 'teams-extra-')));
+    vi.stubEnv('TEAMS_EXPORT_DIRS', extra);
+    try {
+      const ok = await call(chatsvcWith(), { conversations: ALPHA, dest: extra });
+      expect(ok.result.isError).toBeFalsy();
+      expect((await call(chatsvcWith(), { conversations: ALPHA, dest: '/etc' })).result.isError).toBe(true);
+    } finally {
+      rmSync(extra, { recursive: true, force: true });
+    }
   });
 });

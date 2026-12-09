@@ -62,7 +62,9 @@ import {
   detectConvertible,
   type ConvertResult,
 } from '@chrischall/mcp-utils/convert';
-import { copyFile, readFile, rename, rm, rmdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { copyFile, readdir, readFile, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { MAX_DOWNLOAD_ENV, type DownloadedToDisk } from '../sharepoint.js';
@@ -75,6 +77,7 @@ import { untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
 import { nameConversations, type ConversationName } from './titles.js';
 import { workMeta } from './hints.js';
 import { EXPORT_OUTPUT_ENV, EXPORT_SERVER_NAME } from './export.js';
+import { EXPORT_DIRS_ENV, resolveDestDir } from './export-dest.js';
 
 /**
  * Raw messages read looking for the one asked for (20 pages of 200). The
@@ -188,6 +191,17 @@ export function registerAttachmentTools(
             `Save the attachment to a fresh file under ${EXPORT_OUTPUT_ENV} (else ~/Downloads/${EXPORT_SERVER_NAME}) ` +
               'and return its path instead of its contents; a hosted install returns a download link instead. Default false.',
           ),
+        dest: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'With save: the folder to save into (local install), e.g. the current git worktree\'s inbox folder; created ' +
+              `if missing. Allowed like an export's dest: under ${EXPORT_OUTPUT_ENV} when set, else ~/Downloads, ~/Documents, ` +
+              `~/Desktop, the OS temp folder or a git checkout / worktree under your home folder (${EXPORT_DIRS_ENV} adds more). ` +
+              'Default: the download folder. A file already saved there with the same name and bytes is not saved again: ' +
+              'its path is returned with alreadySaved: true.',
+          ),
         convert: z.enum(CONVERT_MODES).optional().describe(CONVERT_DESCRIPTION),
         max_bytes: z
           .number()
@@ -202,8 +216,10 @@ export function registerAttachmentTools(
           ),
       },
     },
-    async ({ conversation, message_id, ref, save = false, convert = 'auto', max_bytes }) => {
+    async ({ conversation, message_id, ref, save = false, dest, convert = 'auto', max_bytes }) => {
       try {
+        // Checked before anything is fetched; a hosted install has no folder to save into.
+        const saveDir = save && dest !== undefined && !isHostedEnv() ? resolveDestDir(dest) : undefined;
         // A message id IS its arrival ms, and pages run newest first: the first
         // message older than it means it was not there.
         const target = Number(message_id);
@@ -228,7 +244,7 @@ export function registerAttachmentTools(
             throw new McpToolError(`The attachment ${image.ref} is not an image (the image store returned ${mimeType}).`);
           }
           const fileName = imageFileName(image.ref, mimeType);
-          const delivered = await deliver(data, fileName, mimeType, save ? SAVE_ROUTE : {});
+          const delivered = await deliver(data, fileName, mimeType, save ? SAVE_ROUTE : {}, saveDir);
           const caption = untrustedResult({
             ref: image.ref,
             message_id,
@@ -243,7 +259,7 @@ export function registerAttachmentTools(
           return { content: [...delivered.content, ...caption.content] };
         }
 
-        return downloadSharedFile(sharepoint, found.file, message, { conversation, message_id }, naming, save, convert, max_bytes);
+        return downloadSharedFile(sharepoint, found.file, message, { conversation, message_id }, naming, save, convert, max_bytes, saveDir);
       } catch (err) {
         throw wrapApiError(err, 'get the attachment');
       }
@@ -267,6 +283,7 @@ async function downloadSharedFile(
   save: boolean,
   convert: ConvertOption,
   maxBytes?: number,
+  saveDir?: string,
 ): Promise<CallToolResult> {
   if (file.url === undefined) {
     return untrustedResult({ ...file, content_available: false, hint: FILE_HINT });
@@ -288,7 +305,7 @@ async function downloadSharedFile(
     // and its link, never as a tool failure (see the docblock).
     return untrustedResult({ ...file, content_available: false, hint: degradeHint(err, hostOf(file.url)) });
   }
-  if ('path' in fetched) return savedLargeFile(fetched, file, message, ids, naming, save);
+  if ('path' in fetched) return savedLargeFile(fetched, file, message, ids, naming, save, saveDir);
   const downloaded = fetched;
 
   // A PDF / workbook / deck is converted for the model to read, unless the
@@ -324,7 +341,7 @@ async function downloadSharedFile(
   // keep the open link in the hint so the file is still reachable.
   let delivered: DeliveredFile;
   try {
-    delivered = await deliver(downloaded.data, file.name, downloaded.mimeType, save ? SAVE_ROUTE : {});
+    delivered = await deliver(downloaded.data, file.name, downloaded.mimeType, save ? SAVE_ROUTE : {}, saveDir);
   } catch (err) {
     if (err instanceof McpToolError && file.openUrl !== undefined) {
       throw new McpToolError(err.message, {
@@ -445,10 +462,11 @@ async function savedLargeFile(
   ids: MessageIds,
   naming: Promise<ConversationNameFields>,
   save: boolean,
+  saveDir?: string,
 ): Promise<CallToolResult> {
   const mb = (n: number) => `${Math.round(n / (1024 * 1024))} MB`;
   const tooBigToRead = `The file is ${mb(kept.size)}, over the ${mb(MAX_FILE_BYTES)} limit for reading it here`;
-  let delivery: Record<string, string>;
+  let delivery: Record<string, string | boolean>;
   if (isHostedEnv()) {
     // Hosted: the caller cannot reach this disk — PUT it to the blob store once
     // and hand over a signed link (deliverFile never writes a hosted disk).
@@ -463,8 +481,13 @@ async function savedLargeFile(
     delivery = deliveryFields(delivered);
     if (!save) delivery.note = `${tooBigToRead}, so a download link is returned instead and it was not converted.`;
   } else {
-    const path = await moveIntoDownloadDir(kept.path, file.name, kept.mimeType);
-    delivery = { via: 'disk', path };
+    const existing = await findExistingCopy(saveDir ?? downloadDir(), file.name, kept.size, () => hashFile(kept.path));
+    if (existing !== undefined) {
+      await rm(kept.path, { force: true }).catch(() => {});
+      if (basename(dirname(kept.path)).startsWith('teams-mcp-dl-')) await rmdir(dirname(kept.path)).catch(() => {});
+    }
+    const path = existing ?? (await moveIntoDownloadDir(kept.path, file.name, kept.mimeType, saveDir ?? downloadDir()));
+    delivery = { via: 'disk', path, ...(existing !== undefined ? { alreadySaved: true } : {}) };
     if (!save) delivery.note = `${tooBigToRead}, so it was saved to disk instead and not converted.`;
   }
   return untrustedResult({
@@ -483,12 +506,12 @@ async function savedLargeFile(
  * the temp file is on another volume. The temp folder the client made for a
  * streamed download is removed once empty.
  */
-async function moveIntoDownloadDir(src: string, fileName: string, mimeType: string): Promise<string> {
+async function moveIntoDownloadDir(src: string, fileName: string, mimeType: string, dir: string): Promise<string> {
   const dot = fileName.lastIndexOf('.');
   const ownExt = dot > 0 ? fileName.slice(dot + 1).toLowerCase() : '';
   const extension = ownExt !== '' && isSafeExtension(ownExt) ? ownExt : extensionForMime(mimeType);
   const stem = dot > 0 && ownExt === extension ? fileName.slice(0, dot) : fileName;
-  const claimed = await writeUniqueFile({ dir: downloadDir(), baseName: stem, extension, bytes: new Uint8Array(0) });
+  const claimed = await writeUniqueFile({ dir, baseName: stem, extension, bytes: new Uint8Array(0) });
   try {
     await rename(src, claimed);
   } catch (err) {
@@ -597,15 +620,69 @@ const SAVE_ROUTE: DeliverRoute = { prefer: 'disk' };
  * local install, since a hosted runner's disk is unreachable from the session.
  * `route` reorders or narrows that (save, a converted file's original).
  */
-function deliver(bytes: Buffer, fileName: string, mimeType: string, route: DeliverRoute = {}): Promise<DeliveredFile> {
+async function deliver(
+  bytes: Buffer,
+  fileName: string,
+  mimeType: string,
+  route: DeliverRoute = {},
+  dir: string = downloadDir(),
+): Promise<DeliveredFile & { alreadySaved?: true }> {
+  if (!isHostedEnv() && route.prefer === 'disk') {
+    // The same file saved here before is not written again (no `-2` copy).
+    const existing = await findExistingCopy(dir, fileName, bytes.length, async () => createHash('sha256').update(bytes).digest('hex'));
+    if (existing !== undefined) {
+      return { via: 'disk', fileName, mimeType, sizeBytes: bytes.length, content: [], path: existing, alreadySaved: true };
+    }
+  }
   return deliverFile({
     bytes,
     fileName,
     mimeType,
     keyPrefix: 'attachments',
     ...route,
-    ...(isHostedEnv() ? {} : { disk: { dir: downloadDir() } }),
+    ...(isHostedEnv() ? {} : { disk: { dir } }),
   });
+}
+
+async function hashFile(path: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
+/**
+ * A file already in `dir` that a save of `fileName` would duplicate: named
+ * `<stem>.<ext>` or `<stem>-<n>.<ext>` (the never-overwrite names) with the
+ * same size and SHA-256. Undefined when there is none.
+ */
+async function findExistingCopy(
+  dir: string,
+  fileName: string,
+  size: number,
+  sha256: () => Promise<string>,
+): Promise<string | undefined> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return undefined;
+  }
+  const dot = fileName.lastIndexOf('.');
+  const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const same = new RegExp(`^${stem}(-\\d+)?(\\.[^.]*)?$`, 'i');
+  let hash: string | undefined;
+  for (const name of names.filter((n) => same.test(n)).sort()) {
+    const path = join(dir, name);
+    try {
+      const st = await stat(path);
+      if (!st.isFile() || st.size !== size) continue;
+      hash ??= await sha256();
+      if ((await hashFile(path)) === hash) return path;
+    } catch {
+      // unreadable: not a match
+    }
+  }
+  return undefined;
 }
 
 /** `TEAMS_OUTPUT_DIR`, else `~/Downloads/microsoft-teams-mcp` — the folder the export tools default to. */
@@ -621,12 +698,13 @@ function imageFileName(ref: string, mimeType: string): string {
 }
 
 /** How the bytes were handed over, for the caption: the route, and where to find them when not inline. */
-function deliveryFields(d: DeliveredFile): Record<string, string> {
+function deliveryFields(d: DeliveredFile): Record<string, string | boolean> {
   return {
     via: d.via,
     ...(d.url !== undefined ? { downloadUrl: d.url } : {}),
     ...(d.expiresAt !== undefined ? { downloadExpiresAt: d.expiresAt } : {}),
     ...(d.path !== undefined ? { path: d.path } : {}),
+    ...((d as { alreadySaved?: true }).alreadySaved ? { alreadySaved: true } : {}),
     ...(d.note !== undefined ? { note: d.note } : {}),
   };
 }

@@ -95,7 +95,7 @@
         },
         {
           "name": "TEAMS_UPLOAD_DIRS",
-          "description": "Folders (separated by ':' on macOS/Linux, ';' on Windows) that teams_send_message / teams_edit_message may attach local files from. Defaults to your home folder; hidden files and folders are refused either way.",
+          "description": "Folders (separated by ':' on macOS/Linux, ';' on Windows) that teams_send_message / teams_edit_message may attach local files from. Defaults to your home folder and the OS temp folder (where agent tools such as opencode stage files, /private/var/folders/... on macOS); hidden files and folders are refused either way.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -159,6 +159,13 @@
         {
           "name": "TEAMS_TIME_ZONE",
           "description": "Default IANA time zone (e.g. America/New_York) for time_local on read results. Unset means UTC only.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "TEAMS_EXPORT_DIRS",
+          "description": "Extra folders (separated by ':' on macOS/Linux, ';' on Windows) that a per-call dest of teams_export_messages / teams_get_attachment (save) may be inside, beside the defaults. Unset TEAMS_OUTPUT_DIR also allows the OS temp folder and any git checkout or worktree under your home folder.",
           "isRequired": false,
           "format": "string",
           "isSecret": false

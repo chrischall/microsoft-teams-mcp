@@ -298,3 +298,43 @@ describe('SharePointClient.spRequest', () => {
     expect(await client(vi.fn() as unknown as typeof fetch).grantedScopes()).toBe('MyFiles.Write');
   });
 });
+
+describe('SharePointUploader without a SharePoint token', () => {
+  const file = { fileName: 'a.txt', mimeType: 'text/plain', bytes: new Uint8Array([1]) };
+  const dest = oneDriveDestination({ TEAMS_ONEDRIVE_HOST: MY }, []);
+
+  it('fails fast with an actionable error instead of waiting out the whole capture window', async () => {
+    const sp: SharePointRequester = { spRequest: () => new Promise(() => {}), grantedScopes: async () => undefined };
+    const started = Date.now();
+    const err = await new SharePointUploader(sp, { tokenWaitMs: 30 }).upload(dest, file).catch((e) => e);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(err).toBeInstanceOf(McpToolError);
+    expect(err.message).toMatch(/SharePoint token/);
+    expect(err.hint).toMatch(/Reload your signed-in Teams tab/);
+    expect(err.hint).toMatch(/Nothing was (sent|uploaded)/);
+  });
+
+  it('turns a capture failure (a plain Error) into the same actionable error', async () => {
+    const sp: SharePointRequester = {
+      spRequest: async () => {
+        throw new Error('timed out waiting for the browser');
+      },
+      grantedScopes: async () => undefined,
+    };
+    const err = await new SharePointUploader(sp).upload(dest, file).catch((e) => e);
+    expect(err).toBeInstanceOf(McpToolError);
+    expect(err.message).toMatch(/SharePoint token/);
+    expect(err.message).toMatch(/timed out waiting for the browser/);
+  });
+
+  it('leaves a typed error from the requester alone', async () => {
+    const typed = new McpToolError('SharePoint returned HTTP 403.', { status: 403, kind: 'http' });
+    const sp: SharePointRequester = {
+      spRequest: async () => {
+        throw typed;
+      },
+      grantedScopes: async () => undefined,
+    };
+    await expect(new SharePointUploader(sp).upload(dest, file)).rejects.toBe(typed);
+  });
+});
