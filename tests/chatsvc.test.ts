@@ -1100,6 +1100,37 @@ describe('createGroupChat', () => {
   });
 });
 
+describe('createOneOnOneChat', () => {
+  const ME = `8:orgid:${ME_OID}`;
+  const PEER_OID = '00000000-0000-0000-0000-000000000003';
+  const PEER = `8:orgid:${PEER_OID}`;
+  /** The two object ids in sorted order, whoever asks. */
+  const ID = `19:${PEER_OID}_${ME_OID}@unq.gbl.spaces`;
+
+  it('POSTs a fixed, unique-roster thread with both people as Admin', async () => {
+    const fetchImpl: FetchMock = vi.fn(async () => new Response('{}', { status: 201, headers: { location: `${BASE}/threads/${ID}` } }));
+    await expect(client(fetchImpl).createOneOnOneChat(PEER)).resolves.toEqual({ id: ID });
+    expect(urlOf(fetchImpl, 0)).toBe(`${BASE}/threads`);
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({
+      members: [
+        { id: ME, role: 'Admin' },
+        { id: PEER, role: 'Admin' },
+      ],
+      properties: { threadType: 'chat', fixedRoster: true, uniquerosterthread: true },
+    });
+  });
+
+  it('falls back to the id the two people determine when Location is missing', async () => {
+    const fetchImpl: FetchMock = vi.fn(async () => new Response('{}', { status: 201 }));
+    await expect(client(fetchImpl).createOneOnOneChat(PEER)).resolves.toEqual({ id: ID });
+  });
+
+  it('reports a 5xx as an unknown outcome and a 403 as a refusal', async () => {
+    await expect(client(vi.fn(async () => jsonResponse({}, 502))).createOneOnOneChat(PEER)).rejects.toBeInstanceOf(WriteOutcomeUnknownError);
+    await expect(client(vi.fn(async () => jsonResponse({}, 403))).createOneOnOneChat(PEER)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
 describe('ensureToken', () => {
   it('captures a token without making any API request', async () => {
     const fetchImpl: FetchMock = vi.fn();

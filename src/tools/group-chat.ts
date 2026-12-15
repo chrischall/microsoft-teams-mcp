@@ -40,7 +40,7 @@ import {
   writeOutcomeStatus,
   WriteOutcomeUnknownError,
 } from '@chrischall/mcp-utils';
-import type { ChatServiceClient, RawThread } from '../chatsvc.js';
+import type { ChatServiceClient, RawMessage, RawThread } from '../chatsvc.js';
 import type { TeamsDeps } from '../deps.js';
 import { UNTITLED_GROUP_TITLE } from '../model.js';
 import {
@@ -110,7 +110,7 @@ const peopleParam = z
  * so a person not in the user's chats needs no directory search — and so no
  * Substrate token captured from the browser.
  */
-const idsParam = z
+export const idsParam = z
   .record(z.string(), z.string().trim().min(1))
   .optional()
   .describe(
@@ -156,7 +156,7 @@ async function groupChat(chatsvc: ChatServiceClient, conversation: string, me: s
 }
 
 /** Why Teams did not confirm a write, for a warning. */
-function unconfirmedWhy(e: WriteOutcomeUnknownError): string {
+export function unconfirmedWhy(e: WriteOutcomeUnknownError): string {
   const status = writeOutcomeStatus(e);
   return e.timedOut ? 'it did not answer in time' : status !== undefined ? `it answered HTTP ${status}` : 'the connection dropped';
 }
@@ -167,7 +167,7 @@ function memberSet(thread: RawThread): Set<string> {
 }
 
 /** A person as a preview or a result shows them: where they were found and, from the directory, their email. */
-function shown(p: ResolvedPerson): ResolvedPerson {
+export function shown(p: ResolvedPerson): ResolvedPerson {
   return {
     person: p.person,
     mri: p.mri,
@@ -306,7 +306,7 @@ function pendingFor(key: string): { id: string; title: string; at: number; outco
   return p;
 }
 
-interface FirstMessage {
+export interface FirstMessage {
   text: string;
   format: MessageFormat;
   /** The rendered HTML, exactly as posted. */
@@ -328,6 +328,7 @@ interface FirstMessage {
 function resolveMemberMentions(
   mentions: readonly { name_in_text: string; person: string }[],
   members: readonly ResolvedPerson[],
+  chat: string,
 ): FirstMessage['shown'] {
   const list = (ms: readonly ResolvedPerson[]) =>
     ms.map((m) => `${JSON.stringify(m.name ?? m.person)} (${m.mri})`).join('; ');
@@ -348,13 +349,13 @@ function resolveMemberMentions(
     }
     if (found.length > 1) {
       throw new McpToolError(
-        `The mention of "${person}" matches ${found.length} members of the new chat: ${list(found)}. ${THIRD_PARTY_NAMES_NOTE} ` +
+        `The mention of "${person}" matches ${found.length} members of ${chat}: ${list(found)}. ${THIRD_PARTY_NAMES_NOTE} ` +
           '(error code: mention_ambiguous)',
         { hint: 'Pass the MRI of the member to mention as person.' },
       );
     }
     throw new McpToolError(
-      `The mention of "${person}" matches no member of the new chat. Members: ${list(members)}. ${THIRD_PARTY_NAMES_NOTE} ` +
+      `The mention of "${person}" matches no member of ${chat}. Members: ${list(members)}. ${THIRD_PARTY_NAMES_NOTE} ` +
         '(error code: mention_no_member)',
       { hint: 'Mention only people in people: pass their display name or MRI as person, or add them to people.' },
     );
@@ -362,13 +363,15 @@ function resolveMemberMentions(
 }
 
 /** Render the first message as it will be posted, with its mentions resolved against the members. */
-function firstMessage(
+export function firstMessage(
   text: string,
   format: MessageFormat,
   mentions: readonly { name_in_text: string; person: string }[],
   members: readonly ResolvedPerson[],
+  /** How a refusal names the chat. */
+  chat = 'the new chat',
 ): FirstMessage {
-  const shown = resolveMemberMentions(mentions, members);
+  const shown = resolveMemberMentions(mentions, members, chat);
   const targets = shown.map((m) => ({ text: m.name_in_text, mri: m.mri }));
   const rendered = renderMessageHtml(text, targets, format);
   // The new chat's members are the only names a multi-word "@name" can mean here.
@@ -388,7 +391,7 @@ function firstMessage(
  * as teams_send_message shows them: a warning (never a refusal) for an
  * "@name" no mention covers, and a one-line summary of who is mentioned.
  */
-function mentionAbove(msg: FirstMessage): Record<string, unknown> {
+export function mentionAbove(msg: FirstMessage): Record<string, unknown> {
   const n = msg.unmatched.length;
   return {
     ...(n > 0
@@ -397,7 +400,7 @@ function mentionAbove(msg: FirstMessage): Record<string, unknown> {
           mention_warning:
             `${msg.unmatched.join(', ')} ${n === 1 ? 'is' : 'are'} written as plain text: no mention names ` +
             `${n === 1 ? 'it' : 'them'}, so nobody is notified. To mention, add to mentions (name_in_text, and ` +
-            'person: a member of the new chat); otherwise it is sent as written.',
+            'person: a member of the chat); otherwise it is sent as written.',
         }
       : {}),
     ...(msg.shown.length > 0
@@ -407,8 +410,8 @@ function mentionAbove(msg: FirstMessage): Record<string, unknown> {
 }
 
 /** What a first-message post came to. */
-type PostOutcome =
-  | { status: 'sent'; message_id?: string; verified: boolean; warning?: string }
+export type PostOutcome =
+  | { status: 'sent'; message_id?: string; time: string; verified: boolean; warning?: string }
   | { status: 'failed'; error: string }
   | { status: 'unknown'; reason: string };
 
@@ -416,11 +419,13 @@ type PostOutcome =
  * Post the first message to `conversationId` — the id Teams returned for the
  * new chat, never a name lookup — and look for it again by its clientmessageid.
  */
-async function postFirstMessage(
+export async function postFirstMessage(
   chatsvc: ChatServiceClient,
   conversationId: string,
   me: string,
   msg: FirstMessage,
+  /** Wraps the POST alone (a retry on a refusal); never the read-back. */
+  attempt: <T>(write: () => Promise<T>) => Promise<T> = (write) => write(),
 ): Promise<PostOutcome> {
   const meName = await chatsvc.meDisplayName().catch(() => '');
   const clientmessageid = newClientMessageId();
@@ -435,23 +440,24 @@ async function postFirstMessage(
   });
   let sentId: string | undefined;
   try {
-    sentId = (await chatsvc.sendMessage(conversationId, body)).id;
+    sentId = (await attempt(() => chatsvc.sendMessage(conversationId, body))).id;
   } catch (e) {
     if (e instanceof WriteOutcomeUnknownError) return { status: 'unknown', reason: unconfirmedWhy(e) };
     return { status: 'failed', error: messageOf(e) };
   }
-  let found: string | undefined;
+  let found: RawMessage | undefined;
   let readBackFailed = false;
   try {
-    found = (await chatsvc.getMessages(conversationId, { max: READBACK_MESSAGES })).find((m) => m.clientmessageid === clientmessageid)?.id;
+    found = (await chatsvc.getMessages(conversationId, { max: READBACK_MESSAGES })).find((m) => m.clientmessageid === clientmessageid);
   } catch {
     readBackFailed = true;
   }
-  const message_id = sentId ?? found;
+  const message_id = sentId ?? found?.id;
   const verified = found !== undefined;
   return {
     status: 'sent',
     ...(message_id !== undefined ? { message_id } : {}),
+    time: found?.originalarrivaltime ?? found?.composetime ?? body.composetime,
     verified,
     ...(verified
       ? {}
@@ -771,7 +777,7 @@ export function registerGroupChatTools(
       description:
         'Start a new group chat as the signed-in user with 2–20 other people, optionally named (topic). The user ' +
         'is always included (listing them is ignored), as are duplicates; fewer than two other people is refused — ' +
-        'one other person is a 1:1, which this tool does not create. ' +
+        'one other person is a 1:1, which teams_create_chat starts. ' +
         peopleSentence("the other person of each of the user's 1:1 chats") +
         'Everyone added sees the chat at once in their chat list, and it cannot be deleted afterwards — only ' +
         'left. Optionally post the first message in the same action: message (with format text|markdown and ' +
@@ -849,11 +855,11 @@ export function registerGroupChatTools(
         );
         if (others.length < 2) {
           throw new McpToolError(
-            `A group chat needs at least two other people besides you; ${others.length === 1 ? `only ${JSON.stringify(others[0].person)} is` : 'no one else is'} left once you and duplicates are dropped. One other person is a 1:1 chat, which this tool does not create.`,
+            `A group chat needs at least two other people besides you; ${others.length === 1 ? `only ${JSON.stringify(others[0].person)} is` : 'no one else is'} left once you and duplicates are dropped. One other person is a 1:1 chat, which teams_create_chat starts.`,
             {
               hint:
-                'Add at least one more person, or to talk to one person use your 1:1 chat with them (teams_send_message, ' +
-                'conversation set to their name).',
+                'Add at least one more person, or to talk to one person use teams_create_chat, which reuses your 1:1 with ' +
+                'them or starts it.',
             },
           );
         }

@@ -455,7 +455,9 @@ export function registerSendTools(
         'mention a message\'s timestamp, or say "reply" in a chat), ask them whether they want it quoted ' +
         'rather than guessing. A conversation given as a person\'s exact name (either "First Last" or "Last, First") goes to ' +
         'your 1:1 with them even when group chats also match; the preview and result list those other matches ' +
-        '(other_matches). mentions @-mention people: name_in_text must appear ' +
+        '(other_matches). It posts only to conversations that exist: for someone you have no 1:1 with yet use ' +
+        'teams_create_chat, and a brand-new meeting\'s chat cannot be posted to until it has been opened in Teams (both ' +
+        'fail with "No chat or channel matches"). mentions @-mention people: name_in_text must appear ' +
         'in text, and person is an MRI or a display name matched among recent senders (ambiguous names ' +
         `are refused with the candidates). conversation "${SELF_CHAT}" (or "notes" / "self") is the user's own notes self-chat — ` +
         'use it to try this tool without anyone else seeing; other 48: system conversations are refused. ' +

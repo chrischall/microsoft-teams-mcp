@@ -19,6 +19,7 @@ import { registerEditTools } from './tools/edit.js';
 import { registerDeleteTools } from './tools/delete.js';
 import { registerMarkReadTools } from './tools/markread.js';
 import { registerGroupChatTools } from './tools/group-chat.js';
+import { registerOneOnOneTools } from './tools/one-on-one.js';
 import { registerActivityTools } from './tools/activity.js';
 import { registerSearchTools } from './tools/search.js';
 import { registerHealthcheckTool } from './tools/healthcheck.js';
@@ -72,6 +73,7 @@ await runMcp({
     registerDeleteTools,
     registerReactTools,
     registerMarkReadTools,
+    registerOneOnOneTools,
     registerGroupChatTools,
     registerChatMembersTools,
     registerActivityTools,

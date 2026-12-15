@@ -17,6 +17,7 @@ import { registerEditTools } from '../src/tools/edit.js';
 import { registerDeleteTools } from '../src/tools/delete.js';
 import { registerMarkReadTools } from '../src/tools/markread.js';
 import { registerGroupChatTools } from '../src/tools/group-chat.js';
+import { registerOneOnOneTools } from '../src/tools/one-on-one.js';
 import { registerActivityTools } from '../src/tools/activity.js';
 import { registerSearchTools } from '../src/tools/search.js';
 import { registerHealthcheckTool } from '../src/tools/healthcheck.js';
@@ -57,6 +58,7 @@ export async function servedTools() {
     registerEditTools(server, deps);
     registerDeleteTools(server, deps);
     registerMarkReadTools(server, deps);
+    registerOneOnOneTools(server, deps);
     registerGroupChatTools(server, deps);
     registerChatMembersTools(server, deps);
     registerActivityTools(server, deps);

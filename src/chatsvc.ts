@@ -34,7 +34,7 @@ import {
 import { createCapturedTokenManager, type TokenManager } from '@chrischall/mcp-utils/session';
 import { createTokenCache, reportCacheWriteFailure } from './token-cache.js';
 import { teamsTabNudger } from './browser-open.js';
-import { SELF_CHAT } from './model.js';
+import { oneOnOneId, SELF_CHAT } from './model.js';
 import { isAmsObjectId, transcriptUrl } from './transcript.js';
 import { describeTransportFailure } from './network-error.js';
 import { parsePresenceResponse, presenceUrl, type PersonPresence } from './presence.js';
@@ -148,6 +148,9 @@ const THREAD_OUTCOME_HINT =
 const CREATE_OUTCOME_HINT =
   'A chat may already have been created — check teams_list_conversations before retrying; a blind retry ' +
   'would create a second chat (and a chat cannot be deleted).';
+
+const CREATE_ONE_ON_ONE_OUTCOME_HINT =
+  'The 1:1 chat may already have been created. Trying again is safe: Teams keeps one 1:1 per pair of people.';
 
 const HORIZON_OUTCOME_HINT =
   'The read marker may already have moved — check the conversation (teams_list_messages) before retrying; ' +
@@ -718,19 +721,7 @@ export class ChatServiceClient {
         uniquerosterthread: false,
       },
     };
-    const { status, headers } = await this.#send(`${this.#baseUrl}/threads`, 'text', undefined, {
-      method: 'POST',
-      body,
-      hint: CREATE_OUTCOME_HINT,
-    });
-    this.#checkWriteStatus('POST', status, CREATE_OUTCOME_HINT);
-    const raw = /\/threads\/([^/?#]+)\/?(?:[?#].*)?$/.exec(headers.get('location') ?? '')?.[1];
-    let id: string | undefined;
-    try {
-      id = raw !== undefined ? decodeURIComponent(raw) : undefined;
-    } catch {
-      id = undefined;
-    }
+    const { status, id } = await this.#postThread(body, CREATE_OUTCOME_HINT);
     if (!id) {
       throw new McpToolError(
         `Teams answered HTTP ${status} to creating the group chat, so it was probably created, but its id was not returned.`,
@@ -742,6 +733,38 @@ export class ChatServiceClient {
       );
     }
     return { id };
+  }
+
+  /**
+   * Start the 1:1 with `peerMri`: `POST /threads` with both people as `Admin`
+   * and a fixed, unique roster (verified live 2026-12-15: the chat reads back
+   * with the expected id and both members). The unique roster means one chat per pair, and the
+   * two people determine its id, so a success with no `Location` still has one
+   * and a lost answer (`WriteOutcomeUnknownError`) can be settled by `getThread`.
+   */
+  async createOneOnOneChat(peerMri: string): Promise<{ id: string }> {
+    this.#requireConfigured();
+    const me = await this.meMri();
+    const expected = oneOnOneId(me, peerMri);
+    if (expected === undefined) throw new McpToolError(`A 1:1 chat needs one other organisation account (8:orgid:…), not ${peerMri}.`);
+    const body = {
+      members: [me, peerMri].map((id) => ({ id, role: 'Admin' })),
+      properties: { threadType: 'chat', fixedRoster: true, uniquerosterthread: true },
+    };
+    const { id } = await this.#postThread(body, CREATE_ONE_ON_ONE_OUTCOME_HINT);
+    return { id: id || expected };
+  }
+
+  /** `POST /threads`, and the new thread's id when `Location` carries a readable one. */
+  async #postThread(body: unknown, hint: string): Promise<{ status: number; id?: string }> {
+    const { status, headers } = await this.#send(`${this.#baseUrl}/threads`, 'text', undefined, { method: 'POST', body, hint });
+    this.#checkWriteStatus('POST', status, hint);
+    const raw = /\/threads\/([^/?#]+)\/?(?:[?#].*)?$/.exec(headers.get('location') ?? '')?.[1];
+    try {
+      return raw !== undefined ? { status, id: decodeURIComponent(raw) } : { status };
+    } catch {
+      return { status };
+    }
   }
 
   #threadUrl(id: string): string {

@@ -163,7 +163,9 @@ export function resolveConversation(
   if (matches.length === 0) {
     const of = kind !== undefined && all.length > 0 ? ` of kind ${kind}` : '';
     throw new McpToolError(`No chat or channel${of} matches "${conversation}".`, {
-      hint: 'List them with teams_list_conversations or teams_list_channels and pass an id.',
+      hint:
+        'List them with teams_list_conversations or teams_list_channels and pass an id. To message a person you have ' +
+        'no 1:1 with yet, use teams_create_chat. A brand-new meeting\'s chat is not there until it has been opened in Teams.',
     });
   }
   if (matches.length > 1) {
