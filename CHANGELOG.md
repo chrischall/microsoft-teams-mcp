@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.18.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.17.0...v0.18.0) (2026-12-15)
+
+
+### Features
+
+* **chats:** start a 1:1 chat with someone you have never messaged ([#186](https://github.com/chrischall/microsoft-teams-mcp/issues/186)) ([9b887f3](https://github.com/chrischall/microsoft-teams-mcp/commit/9b887f38a4bf93ed8a8dccde5036d41142424368))
+
+
+### Bug Fixes
+
+* **deps:** bump unpdf from 2.2.3 to 3.0.0 in the production-majors group ([#184](https://github.com/chrischall/microsoft-teams-mcp/issues/184)) ([c99e902](https://github.com/chrischall/microsoft-teams-mcp/commit/c99e90219b693815af2ff7505e5198da2319c507))
+* **deps:** patch glob and unzipper security advisories, and support unpdf 3 via mcp-utils 3.14 ([#187](https://github.com/chrischall/microsoft-teams-mcp/issues/187)) ([dc87b69](https://github.com/chrischall/microsoft-teams-mcp/commit/dc87b69e5887999512547f00cb581b7c0eeda5cf))
+
 ## [0.17.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.16.0...v0.17.0) (2026-12-09)
 
 
