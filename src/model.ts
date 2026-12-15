@@ -360,6 +360,18 @@ export function oneOnOnePeerMri(id: string, meMri: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The id of the 1:1 between two people, `undefined` unless both are
+ * `8:orgid:` accounts: their object ids in sorted order, as Teams makes it
+ * (live 2026-12-15: 116 of 117 of one user's 1:1s; the odd one is why a
+ * listing is matched by {@link oneOnOnePeerMri} first).
+ */
+export function oneOnOneId(a: string, b: string): string | undefined {
+  const oids = [a, b].map((mri) => /^8:orgid:([^_@\s]+)$/i.exec(mri)?.[1]?.toLowerCase());
+  if (oids[0] === undefined || oids[1] === undefined || oids[0] === oids[1]) return undefined;
+  return `19:${oids.sort().join('_')}@unq.gbl.spaces`;
+}
+
 /** True when the sender's MRI is `mri`, ignoring case (oids are GUIDs). */
 export function isFromMri(from: string | undefined, mri: string): boolean {
   return senderMri(from)?.toLowerCase() === mri.toLowerCase();

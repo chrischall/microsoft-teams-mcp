@@ -16,7 +16,7 @@ import { servedTools } from './served-tools.js';
  */
 describe('every tool declares what it does', () => {
   it('covers the full served surface (guards against a registrar being dropped)', async () => {
-    expect(await servedTools()).toHaveLength(26);
+    expect(await servedTools()).toHaveLength(27);
   });
 
   it('passes the fleet annotation rules (explicit booleans; every write declares destructiveHint; no destructive or non-idempotent read)', async () => {
@@ -35,6 +35,7 @@ describe('every tool declares what it does', () => {
       .sort();
     expect(writes).toEqual([
       'teams_add_chat_members',
+      'teams_create_chat',
       'teams_create_group_chat',
       'teams_delete_message',
       'teams_edit_message',
@@ -100,6 +101,11 @@ describe('every tool declares what it does', () => {
       idempotentHint: false,
       openWorldHint: true,
     });
+  });
+
+  it('publishes teams_create_chat as destructive and non-idempotent (its message cannot be recalled, and a repeat posts twice)', async () => {
+    const tool = (await servedTools()).find((t) => t.name === 'teams_create_chat');
+    expect(tool?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
   });
 
   it.each(['teams_mark_read', 'teams_list_messages', 'teams_list_unread_messages'])(

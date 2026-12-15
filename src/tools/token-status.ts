@@ -38,7 +38,7 @@ export function registerTokenStatusTool(server: McpServer, { chatsvc, substrate 
       description:
         'Report whether this server holds the tokens it reads Teams with, and until when — without touching the ' +
         'browser: chat_service (every chat read and write) and substrate (search, and the directory lookup ' +
-        'teams_create_group_chat / teams_add_chat_members use for a name not in your chats). Use it before a ' +
+        'teams_create_chat / teams_create_group_chat / teams_add_chat_members use for a name not in your chats). Use it before a ' +
         'write to see whether the write will need a token capture. Each token reports held, from (memory, disk ' +
         'cache or TEAMS_ACCESS_TOKEN), expires_at, minutes_remaining, and the last capture (its stable error code ' +
         'when it failed, e.g. token_no_request_seen). A capture only sees requests the Teams page makes WHILE it ' +

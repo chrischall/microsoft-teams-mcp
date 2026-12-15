@@ -99,6 +99,7 @@ describe('teams_list_messages', () => {
 
     expect(result.isError).toBe(true);
     expect(errorText(result)).toMatch(/No chat or channel matches/);
+    expect(errorText(result)).toMatch(/teams_create_chat/);
   });
 
   it('returns an ambiguous name\'s candidates as data, not an error, reading nothing', async () => {

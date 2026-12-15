@@ -81,8 +81,8 @@ for it: `teams_mark_read`, or `mark_read: true` on `teams_list_messages`
 / `teams_list_unread_messages`, moves your read marker forward. The writes —
 `teams_send_message`, `teams_edit_message`, `teams_delete_message`, `teams_react`, marking read, renaming a group chat
 or adding and removing its members (`teams_rename_chat`,
-`teams_add_chat_members`, `teams_remove_chat_members`), and starting a new
-one (`teams_create_group_chat`) — go through the same
+`teams_add_chat_members`, `teams_remove_chat_members`), and starting a
+new chat (`teams_create_chat`, `teams_create_group_chat`) — go through the same
 chat-service API and change nothing until you confirm (see
 [Writes](#writes)).
 
@@ -179,7 +179,7 @@ read only from the request header, never from page storage.
   `mode: "scan"` never touches Substrate.
 
 - **It also finds people.** `teams_add_chat_members`,
-  `teams_remove_chat_members` and `teams_create_group_chat` use the same token to look a person up in your
+  `teams_remove_chat_members`, `teams_create_chat` and `teams_create_group_chat` use the same token to look a person up in your
   organisation's directory (Substrate's people suggestions) when a name is not
   in your chats, or when you pass an email address. A lookup is an explicit
   request, so it always tries a fresh capture rather than honouring the
@@ -1095,13 +1095,31 @@ Everything is optional — by default the token is captured from your browser.
   `not_member` and not written. Teams posts a notice in the chat for each
   person removed, and they lose access to it. Each person is reported
   `removed`, `not_member`, `unknown` or `failed`.
+- `teams_create_chat` — start a 1:1 chat with one `person` (named as for
+  `teams_add_chat_members`, with the same optional `ids`), or reuse the one you
+  already have, and optionally post a `message` there (`format`, `mentions`)
+  in the same action. Use it for someone you have never messaged:
+  `teams_send_message` only posts to conversations that exist. Teams keeps one
+  1:1 per pair of people, so an existing one — even hidden or never opened —
+  is found and reused, and calling this again never makes a second. You
+  (`person_is_self`) and bots or non-organisation accounts
+  (`person_unsupported`) are refused. The preview shows the person, whether the
+  chat is new or existing, and the exact rendered message; one confirmation
+  covers both steps. The result has `created` (true or false), the
+  `conversation`, `message` (`status`, `message_id`, `time`, `verified`) and
+  `verified`. `status` is `created`, `sent` (posted to an existing chat),
+  `exists` (no `message` and nothing to create, so nothing is asked),
+  `partial` (the chat was made but the message was not sent, with a `retry`
+  that reuses the chat; or Teams did not confirm the message, so check the chat
+  first) or `unknown`. A create Teams does not confirm is settled by reading
+  the chat back. A 429 is retried up to three times, after 2, 5 and 10 seconds.
 - `teams_create_group_chat` — start a new group chat with `people` (2–20,
   named as for `teams_add_chat_members`, except that with no chat yet a name
   is matched among the other person of each of your 1:1 chats only, then the
   directory) and an optional `topic` (trimmed; empty or missing is an
   untitled chat). You are always included — listing yourself is ignored, as
   are duplicates — and fewer than two other people is refused: one other
-  person is a 1:1, which this tool does not create. Sent as one
+  person is a 1:1, which `teams_create_chat` starts. Sent as one
   `POST /threads` with everyone as a member (Teams makes every group-chat
   member an Admin). Everyone added sees the new chat at once, and **it
   cannot be deleted afterwards** — only left. The chat is read back and the
@@ -1126,7 +1144,7 @@ Everything is optional — by default the token is captured from your browser.
   `mentions_summary` plus `unmatched_mentions` / `mention_warning` for any
   `@name` no mention covers (a warning, not a refusal), as for
   `teams_send_message`. The result adds `message`:
-  `{status: "sent", message_id, verified}` (verified = found again by its
+  `{status: "sent", message_id, time, verified}` (verified = found again by its
   `clientmessageid`). If the chat was created but the message failed, the
   result is `status: "partial"` with the `conversation` id, `message:
   {status: "failed", error}` (or `"unknown"` when Teams did not confirm the
@@ -1141,13 +1159,16 @@ Everything is optional — by default the token is captured from your browser.
   tool behaves exactly as before. Because a posted message cannot be
   recalled, the tool is annotated destructive, like `teams_send_message`.
 
+**A brand-new meeting's chat** cannot be posted to until it has been opened in
+Teams: until then it fails with the same "No chat or channel matches" error.
+
 `teams_list_messages` and `teams_list_unread_messages` also write when — and only
 when — you pass `mark_read: true` (see above). Every other tool is
 read-only, and nothing marks anything read unless you ask it to.
 
 ## Writes
 
-A post, an edit, a delete, a reaction, a rename, a membership change and a new group chat are
+A post, an edit, a delete, a reaction, a rename, a membership change and a new chat are
 visible to everyone in the conversation, and marking read clears your unread badges, so each
 write asks you first. A
 client that can show a confirmation prompt (Claude Code) shows one. On a
