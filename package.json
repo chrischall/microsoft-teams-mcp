@@ -37,7 +37,7 @@
   ],
   "scripts": {
     "build": "tsc && npm run bundle",
-    "bundle": "mcp-utils-bundle --external @napi-rs/canvas --ws-no-native --no-zod-alias",
+    "bundle": "mcp-utils-bundle --external @napi-rs/canvas --external @aws-sdk/client-s3 --ws-no-native --no-zod-alias",
     "dev": "node dist/index.js",
     "test": "npm run typecheck && vitest run",
     "test:watch": "vitest",
@@ -45,7 +45,7 @@
     "typecheck": "tsc -p tsconfig.test.json"
   },
   "dependencies": {
-    "@chrischall/mcp-utils": "^3.13.0",
+    "@chrischall/mcp-utils": "^3.14.0",
     "@fetchproxy/server": "^3.9.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "@napi-rs/canvas": "^1.1.1",
@@ -69,6 +69,8 @@
     "fsevents": false
   },
   "overrides": {
+    "glob": "^14.0.6",
+    "unzipper": "^0.12.5",
     "uuid": "^11.1.1"
   }
 }
