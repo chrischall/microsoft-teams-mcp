@@ -634,7 +634,7 @@ async function deliver(
       return { via: 'disk', fileName, mimeType, sizeBytes: bytes.length, content: [], path: existing, alreadySaved: true };
     }
   }
-  return deliverFile({
+  const delivered = await deliverFile({
     bytes,
     fileName,
     mimeType,
@@ -642,6 +642,14 @@ async function deliver(
     ...route,
     ...(isHostedEnv() ? {} : { disk: { dir } }),
   });
+  // Asked for a file, but a hosted server with no blob store has neither a disk
+  // the caller can reach nor a link: say so rather than pass contents off as a save.
+  if (route.prefer === 'disk' && delivered.via !== 'disk' && delivered.via !== 'link') {
+    throw new McpToolError(`${fileName} could not be saved: this server is hosted and has no file store to make a download link from.`, {
+      hint: 'Call again without save to get the contents here, or use a local install of microsoft-teams-mcp to save to your disk.',
+    });
+  }
+  return delivered;
 }
 
 async function hashFile(path: string): Promise<string> {
@@ -691,11 +699,16 @@ function downloadDir(): string {
   return configured !== undefined ? expandPath(configured) : join(homedir(), 'Downloads', EXPORT_SERVER_NAME);
 }
 
-/** An inline image has only a ref; name it `<ref>.<subtype>` for a link or a saved file. */
-function imageFileName(ref: string, mimeType: string): string {
-  const ext = (mimeType.split('/')[1] ?? '').split(/[;+]/)[0].replace(/[^a-z0-9]/gi, '');
-  return ext ? `${ref}.${ext}` : ref;
+const IMAGE_EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' };
+
+/** A file extension for an image MIME type: `image/png` → `png`, `image/jpeg` → `jpg`. */
+export function imageExt(mimeType: string): string {
+  const base = mimeType.split(';')[0].trim().toLowerCase();
+  return IMAGE_EXT[base] ?? (base.replace(/^image\//, '').replace(/[^a-z0-9]/g, '') || 'img');
 }
+
+/** An inline image has only a ref; name it `<ref>.<ext>` for a link or a saved file. */
+const imageFileName = (ref: string, mimeType: string): string => `${ref}.${imageExt(mimeType)}`;
 
 /** How the bytes were handed over, for the caption: the route, and where to find them when not inline. */
 function deliveryFields(d: DeliveredFile): Record<string, string | boolean> {

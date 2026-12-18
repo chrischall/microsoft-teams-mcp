@@ -8,7 +8,9 @@
  *
  * - every folder listed in `TEAMS_EXPORT_DIRS` (separated by the platform path
  *   delimiter, `:` on macOS/Linux);
- * - the OS temp folder;
+ * - the OS temp folder, and on macOS the user's own one under `/var/folders`,
+ *   which `os.tmpdir()` misses when an MCP client starts the server without
+ *   `TMPDIR` (the SDK's default environment leaves it out);
  * - when `TEAMS_OUTPUT_DIR` is NOT set, any folder inside a git checkout or
  *   worktree (an ancestor holding a `.git` file or folder) under the home
  *   folder. An operator who pins `TEAMS_OUTPUT_DIR` keeps that pin, apart from
@@ -42,6 +44,21 @@ function realish(p: string): string {
     return join(realpathSync(existing), ...tail);
   } catch {
     return abs;
+  }
+}
+
+/**
+ * The macOS per-user temp folder `path` is in (`/private/var/folders/xx/yyyy/T`),
+ * when it belongs to the user running this server.
+ */
+function macUserTemp(path: string): string | undefined {
+  if (process.platform !== 'darwin') return undefined;
+  const root = /^\/private\/var\/folders\/[^/]+\/[^/]+\/T(?=\/|$)/.exec(path)?.[0];
+  if (root === undefined) return undefined;
+  try {
+    return statSync(root).uid === process.getuid?.() ? root : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -91,6 +108,8 @@ export function containingExportRoot(dest: string, env: NodeJS.ProcessEnv = proc
     ...(pinned ? [] : [realish(tmpdir())]),
   ];
   if (!pinned) {
+    const temp = macUserTemp(target);
+    if (temp !== undefined) roots.push(temp);
     const checkout = gitCheckoutRoot(target);
     if (checkout !== undefined) roots.push(checkout);
   }
@@ -127,8 +146,10 @@ export function resolveDestDir(dest: string, env: NodeJS.ProcessEnv = process.en
   }
   if (containingExportRoot(abs, env) === undefined) {
     throw new McpToolError('The destination is outside the directories files may be saved to.', {
-      hint:
-        `Use a folder under ${OUTPUT_ENV} if set, otherwise under ~/Downloads, ~/Documents, ~/Desktop, the OS temp folder ` +
+      hint: readEnvVar(OUTPUT_ENV, { env }) !== undefined
+        ? `${OUTPUT_ENV} is set to ${readEnvVar(OUTPUT_ENV, { env })}, so only folders under it are allowed. Use one of those, add this one ` +
+          `to ${EXPORT_DIRS_ENV}, or unset ${OUTPUT_ENV} to allow ~/Downloads, the OS temp folder and git worktrees again.`
+        : `Use a folder under ~/Downloads, ~/Documents, ~/Desktop, the OS temp folder ` +
         `or a git checkout / worktree under your home folder (not a hidden folder such as .git or .claude inside it); ${EXPORT_DIRS_ENV} adds more folders.`,
     });
   }

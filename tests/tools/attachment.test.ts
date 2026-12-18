@@ -666,6 +666,20 @@ describe('teams_get_attachment with save', () => {
     expect(readFileSync(data.path as string)).toEqual(PNG_BYTES);
   });
 
+  it('names a saved JPEG .jpg', async () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16]);
+    const chatsvc = { ...chatsvcWith(), fetchImage: vi.fn().mockResolvedValue({ mimeType: 'image/jpeg', data: jpeg }) } as unknown as ChatServiceClient;
+    const data = captionOf(await call(chatsvc, { conversation: GROUP, message_id: String(TARGET), ref: IMAGE_REF, save: true }));
+    expect(data.path).toBe(join(outDir, `${IMAGE_REF}.jpg`));
+  });
+
+  it('fails clearly when a hosted server can neither save nor link, instead of returning the image as if saved', async () => {
+    vi.stubEnv('MCP_DATA_DIR', '/data');
+    const result = await call(chatsvcWith(), { conversation: GROUP, message_id: String(TARGET), ref: IMAGE_REF, save: true });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toMatch(/could not be saved/);
+  });
+
   it('does not save the same attachment twice: the repeat returns the existing path with alreadySaved', async () => {
     const args = { conversation: GROUP, message_id: String(TARGET), ref: FILE_NAME, save: true };
     const first = await call(chatsvcWith(), args, fakeSharepoint(docx()));

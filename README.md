@@ -649,6 +649,9 @@ Everything is optional — by default the token is captured from your browser.
   `path` instead; `dest` saves into that folder instead (a git worktree's inbox, say; same
   allowed folders as an export's `dest`), and a file already saved there with the same
   name and bytes is not saved again: its `path` comes back with `alreadySaved: true`.
+  An inline image is saved the same way (`<ref>.jpg`, `.png`, …). A hosted server that
+  can neither save nor make a link says so instead of returning the contents. When
+  `TEAMS_OUTPUT_DIR` is set, only it and `TEAMS_EXPORT_DIRS` are allowed as `dest`.
   `ref` matches ignoring case, and a file without its extension.
   A shared file over 25 MiB is never read into the result: it is downloaded
   **once** and handed over unconverted, with a `note` — saved to that folder on
