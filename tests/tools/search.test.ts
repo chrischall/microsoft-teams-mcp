@@ -710,7 +710,8 @@ describe('teams_search_messages via Substrate: operators and window', () => {
     const { data } = await call(chatsvcWith(), { query: `aura pr review is:Messages before:${before}` }, substrate);
     expect(substrate.searchMessages.mock.calls[0][0]).toEqual({ query: 'aura pr review', from: 0, size: 50 });
     expect((data?.hits as Hit[]).map((h) => h.message.id)).toEqual([String(NOW - 200 * DAY)]);
-    expect(data?.substrate).not.toHaveProperty('since');
+    // Always present, so a caller can tell "no limit" from a missing field.
+    expect(data?.substrate).toHaveProperty('since', null);
   });
 
   it('keeps paging past a page that is wholly newer than before:', async () => {
