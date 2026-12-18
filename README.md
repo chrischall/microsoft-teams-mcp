@@ -627,7 +627,7 @@ Everything is optional — by default the token is captured from your browser.
     box matches (words ANDed with stemming, so `deploy` also finds
     "deployed"; `"quoted phrases"`; `OR`), across all of your conversations
     rather than the most recent ones, and all of your history unless `since` is
-    given. `conversation` and `since` are sent to
+    given (`substrate.since` is then `null`). `conversation` and `since` are sent to
     Substrate itself; `from` and `before:` are applied to what it returns, 50 results a page,
     up to 10 pages. Its text is Substrate's plain-text preview of the message
     (at most ~255 characters), so every hit is marked `excerpt: true`, and its

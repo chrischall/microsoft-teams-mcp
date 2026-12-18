@@ -454,7 +454,8 @@ async function substrateSearch(
         }
       : {}),
     substrate: {
-      ...(cutoff !== undefined ? { since: new Date(cutoff).toISOString() } : {}),
+      // null: no lower bound, all history was searched.
+      since: cutoff !== undefined ? new Date(cutoff).toISOString() : null,
       pages_read: pages,
       results_read: resultsRead,
       results_filtered_out: filteredOut,
