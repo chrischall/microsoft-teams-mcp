@@ -2,8 +2,9 @@
  * What `teams_send_message` / `teams_edit_message` add to the HTML they send —
  * pure functions, no I/O:
  *
- * - {@link addHeaderSpacers}: Teams draws paragraphs tightly, so a bold-only
- *   "header" paragraph after other content gets an empty `<p>&nbsp;</p>` above it.
+ * - {@link addParagraphGaps}: Teams draws paragraphs tightly, so a blank line
+ *   between paragraphs, or above a header, becomes an empty `<p>&nbsp;</p>`.
+ * - {@link literalMarkupWarnings}: HTML typed into Markdown, which shows as text.
  * - {@link linkifyKeys}: ticket keys (`DATA-3553`) become `[DATA-3553](url)` links
  *   from `TEAMS_LINK_PATTERNS`, outside code and existing links.
  * - {@link sanitiseOutgoingHtml}: `format: "html"` — an allow-list of tags and
@@ -17,19 +18,66 @@ import { McpToolError, readEnvVar } from '@chrischall/mcp-utils';
 /** An empty paragraph Teams keeps as a gap (a bare U+00A0 paragraph is dropped by Markdown). */
 export const SPACER = '<p>&nbsp;</p>';
 
-/** A paragraph whose first line is bold-only: a header-style line. */
-const HEADER_PARAGRAPH = /<p><strong>[^<]*<\/strong>(?:<\/p>|<br>)/g;
+/** Bold text, which may hold a mention span but no second bold run. */
+const BOLD = '<strong>(?:(?!</?strong>)[\\s\\S])*</strong>';
+/** A paragraph opening with a bold-only line: a header, with or without text under it. */
+const HEADER = new RegExp(`^${BOLD}(?:$|<br>)`);
+/** A paragraph that is only a bold line: a header for whatever follows it. */
+const HEADER_ONLY = new RegExp(`^${BOLD}$`);
+/** A paragraph opening with bold: a header, or a lead-in such as `**Scope** (short): …`. */
+const BOLD_OPENING = new RegExp(`^${BOLD}`);
 
 /**
- * `html` with one {@link SPACER} before every header-style paragraph (a
- * paragraph opening with a bold-only line) that follows other content — never
- * at the very top, and never doubled when a spacer is already there.
+ * `html` (rendered Markdown) with one {@link SPACER} wherever the writer left a
+ * gap Teams would not draw, and how many were added:
+ *
+ * - between two paragraphs, except right under a header line, which stays with
+ *   the text it heads;
+ * - above a header line, or a paragraph opening with bold, after anything else
+ *   (a list, a code block).
+ *
+ * Never at the very top, and never beside a spacer already there, so running it
+ * on its own output changes nothing.
  */
-export function addHeaderSpacers(html: string): string {
-  return html.replace(HEADER_PARAGRAPH, (match, at: number) => {
-    if (at === 0 || html.slice(0, at).endsWith(SPACER)) return match;
-    return SPACER + match;
-  });
+export function addParagraphGaps(html: string): { html: string; gaps: number } {
+  let out = '';
+  let at = 0;
+  let gaps = 0;
+  let previous: { end: number; body: string } | undefined;
+  for (const m of html.matchAll(/<p>([\s\S]*?)<\/p>/g)) {
+    const body = m[1];
+    const above = previous !== undefined && previous.end === m.index ? previous.body : undefined;
+    const spaced = m.index === 0 || m[0] === SPACER || (above !== undefined && `<p>${above}</p>` === SPACER);
+    const underHeader = above !== undefined && HEADER_ONLY.test(above);
+    const wanted = HEADER.test(body) || (above !== undefined ? !underHeader : BOLD_OPENING.test(body));
+    out += html.slice(at, m.index);
+    if (!spaced && wanted) {
+      out += SPACER;
+      gaps++;
+    }
+    out += m[0];
+    at = m.index + m[0].length;
+    previous = { end: at, body };
+  }
+  return { html: out + html.slice(at), gaps };
+}
+
+/** Tags worth a warning: ones people type expecting formatting (so `<name>` placeholders are left alone). */
+const TYPED_TAG = /&lt;\/?(?:a|b|blockquote|br|code|div|em|font|h[1-6]|hr|i|img|li|ol|p|pre|s|span|strong|sub|sup|table|tbody|td|th|thead|tr|u|ul)(?:\s(?:(?!&gt;)[^<])*)?\/?&gt;/i;
+const TYPED_ENTITY = /&amp;(?:nbsp|amp|lt|gt|quot|apos|copy|reg|trade|bull|middot|hellip|mdash|ndash|[lr][sd]quo|[lr]arr|#\d+|#x[0-9a-f]+);/i;
+
+/** What in rendered Markdown will show as typed although it looks like HTML: an entity or a tag, outside code. */
+export function literalMarkupWarnings(html: string): string[] {
+  const shown = html.replace(/<(pre|code)>[\s\S]*?<\/\1>/g, '').replace(/<[^>]*>/g, '');
+  const asTyped = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  const entity = TYPED_ENTITY.exec(shown)?.[0];
+  const tag = TYPED_TAG.exec(shown)?.[0];
+  return [
+    ...(entity !== undefined
+      ? [`The HTML entity ${asTyped(entity)} will be shown as text. For a blank gap, put &nbsp; alone in its own paragraph; otherwise type the character itself.`]
+      : []),
+    ...(tag !== undefined ? [`The HTML tag ${asTyped(tag)} will be shown as text. Use Markdown, or format "html".`] : []),
+  ];
 }
 
 /* ---------------------------------------------------------------- link patterns */

@@ -33,7 +33,7 @@ import { mentionsOf, sanitiseHtml } from '../rich.js';
 import { ownMessage, writeAndReadBack } from './own-message.js';
 import { wrapApiError } from './errors.js';
 import { formatParam, headerSpacingParam, memberNames, mentionArg, once, resolveMentions, resolveTarget, tableParam, unmatchedNote } from './send.js';
-import { draftIdOf, draftNote, forgetDraft, rememberDraft, resolveDraft } from './draft.js';
+import { draftIdOf, draftIdParam, draftNote, forgetDraft, rememberDraft, resolveDraft, withRenewal } from './draft.js';
 import { linkPatternsFromEnv, LINK_PATTERNS_ENV } from '../outgoing.js';
 import { actionTime, resolveTimeZone, tzArg } from './timezone.js';
 import { checkMentions, mentionScope } from './mention-check.js';
@@ -103,6 +103,7 @@ export function registerEditTools(
         'An edit NEVER happens on the first call, whatever flags are passed (there is no confirm argument; confirm: true does ' +
         'nothing): the first call returns status "confirmation-required" with the preview, a draftId and a confirmToken and ' +
         'changes nothing. After the user approves, call again with ONLY { confirmToken } — the previewed draft is stored and applied exactly. ' +
+        'A confirmToken that expired is renewed with ONLY { draft_id }: a fresh preview of the same draft. ' +
         CONFIRM_FLOW_SENTENCE +
         ' The preview shows the conversation, the current text, the new text and the final html that will replace it. ' +
         CONFIRM_INJECTION_RULE +
@@ -131,6 +132,7 @@ export function registerEditTools(
         tz: tzArg,
         mentions: z.array(mentionArg).max(20).optional().describe('People to @-mention in text.'),
         attachments: attachmentsParam,
+        draft_id: draftIdParam,
         confirmToken: confirmTokenParam,
       },
     },
@@ -223,10 +225,12 @@ export function registerEditTools(
             current_text: untrustedField(htmlToText(before)),
             // Mention warnings sit ABOVE the new text, where they are read first.
             ...checked.above,
+            ...(rendered.warnings.length > 0 ? { warnings: rendered.warnings } : {}),
             text,
             format,
             // The final HTML as it will be stored: spacers, links and tables show here.
             html: content,
+            ...(format === 'markdown' ? { gaps_applied: rendered.gaps } : {}),
             draft_id: draftId,
             confirm_note: draftNote(draftId),
             ...(people.length > 0 ? { mentions: untrustedField(checked.mentions) } : {}),
@@ -236,7 +240,7 @@ export function registerEditTools(
         });
         if (gate) {
           rememberDraft(TOOL, args, gate);
-          return gate;
+          return withRenewal(TOOL, gate, draftId);
         }
         forgetDraft(confirmToken);
 

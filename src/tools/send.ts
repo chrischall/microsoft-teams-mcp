@@ -35,6 +35,7 @@ import {
   qtdMsgsProperty,
   quoteHtml,
   renderMessageHtml,
+  type RenderedMessage,
   type MentionTarget,
   type QuotedMessage,
 } from '../compose.js';
@@ -53,7 +54,7 @@ import { enrichTitles } from './titles.js';
 import { wrapApiError } from './errors.js';
 import { knownPeople, MRI, normaliseName, personMri, recentSenders } from './people.js';
 import { namedMemberList } from './members.js';
-import { draftIdOf, draftNote, forgetDraft, rememberDraft, resolveDraft } from './draft.js';
+import { draftIdOf, draftIdParam, draftNote, forgetDraft, rememberDraft, resolveDraft, withRenewal } from './draft.js';
 import { linkPatternsFromEnv, tableParam, LINK_PATTERNS_ENV } from '../outgoing.js';
 import { CHANNEL_ID, checkMentions, mentionScope, scopeById, scopeByName, type MentionScope, type ResolvedMention } from './mention-check.js';
 import {
@@ -109,8 +110,9 @@ export const headerSpacingParam = z
   .boolean()
   .optional()
   .describe(
-    'Markdown only (default true): put an empty paragraph above a bold-only header line that follows other content, ' +
-      'because Teams draws paragraphs tightly. Never added at the very top or twice. The preview shows it in html.',
+    'Markdown only (default true): draw a blank line between paragraphs as a visible gap (an empty paragraph), and put one above a ' +
+      'bold header line or bold lead-in that follows a list or other content, because Teams draws paragraphs tightly. A header stays ' +
+      'tight to the text under it. Never added at the very top or twice. The preview shows them in html and counts them in gaps_applied.',
   );
 
 /** The `table` parameter, shared by `teams_send_message` and `teams_edit_message`. */
@@ -473,8 +475,8 @@ export function registerSendTools(
         'covers is sent as plain text and notifies nobody: the preview lists it as unmatched_mentions (with ' +
         'mention_warning) above the text — a warning, not a refusal. ' +
         'format "html" sends a sanitised subset of HTML (tables, links, bold/italic, lists, colspan, color and background-color), ' +
-        'and table (headers, rows, colspanRows) appends a real table with a header row, with any format. With markdown, a bold-only ' +
-        'header line after other content gets an empty paragraph above it (header_spacing, default true; shown in the preview html). ' +
+        'and table (headers, rows, colspanRows) appends a real table with a header row, with any format. With markdown, a blank ' +
+        'line between paragraphs or above a bold header shows as a gap (header_spacing, default true; counted in the preview as gaps_applied). ' +
         `Ticket keys are auto-linked in markdown when ${LINK_PATTERNS_ENV} is set. mentions: person "everyone" mentions the whole ` +
         'group or meeting chat, "channel" the channel posted to; "all" is refused; a chat member who has not posted yet is found ' +
         'by name through the chat\'s member list. The result gives time (UTC), time_local (tz, else TEAMS_TIME_ZONE), ' +
@@ -482,6 +484,7 @@ export function registerSendTools(
         'A write NEVER goes out on the first call, whatever flags are passed (there is no confirm argument; confirm: true does ' +
         'nothing): the first call returns status "confirmation-required" with the preview, a draftId and a confirmToken and ' +
         'sends nothing. After the user approves, call again with ONLY { confirmToken } — the previewed draft is stored and sent exactly. ' +
+        'A confirmToken that expired is renewed with ONLY { draft_id }: a fresh preview of the same draft. ' +
         CONFIRM_FLOW_SENTENCE +
         ' The preview shows the conversation and exactly what would be posted (text and the final html), says in plain words what ' +
         'is quoted (quoting: the sender, time and text, or "none"), warns when reply_to is set, shows each mention ' +
@@ -527,6 +530,7 @@ export function registerSendTools(
           ),
         quote: z.string().min(1).optional().describe('A message id to quote-reply, in any conversation. Only when the user asked for a quote.'),
         mentions: z.array(mentionArg).max(20).optional().describe('People to @-mention in text.'),
+        draft_id: draftIdParam,
         confirmToken: confirmTokenParam,
       },
     },
@@ -581,9 +585,9 @@ export function registerSendTools(
           scope,
           senders,
         });
-        const rendered =
+        const rendered: RenderedMessage =
           text === '' && people.length === 0 && table === undefined
-            ? { html: '', mentions: [] as ReturnType<typeof renderMessageHtml>['mentions'] }
+            ? { html: '', mentions: [], gaps: 0, warnings: [] }
             : renderMessageHtml(
                 text,
                 people.map((p) => p.target),
@@ -637,10 +641,12 @@ export function registerSendTools(
             ...(replyWarning ? { warning: replyWarning } : {}),
             // Mention warnings sit ABOVE the text, where they are read first.
             ...checked.above,
+            ...(rendered.warnings.length > 0 ? { warnings: rendered.warnings } : {}),
             text,
             format,
             // The final HTML as it will be posted: spacers, links and tables show here.
             html: content,
+            ...(format === 'markdown' ? { gaps_applied: rendered.gaps } : {}),
             draft_id: draftId,
             confirm_note: draftNote(draftId),
             ...(inChannel && reply_to !== undefined ? { thread_root: reply_to } : {}),
@@ -657,7 +663,7 @@ export function registerSendTools(
         });
         if (gate) {
           rememberDraft(TOOL, args, gate);
-          return gate;
+          return withRenewal(TOOL, gate, draftId);
         }
         forgetDraft(confirmToken);
 

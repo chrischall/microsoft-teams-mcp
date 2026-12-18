@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderMessageHtml } from '../src/compose.js';
-import { addHeaderSpacers, linkifyKeys, parseLinkPatterns, sanitiseOutgoingHtml, tableHtml } from '../src/outgoing.js';
+import { addParagraphGaps, linkifyKeys, parseLinkPatterns, sanitiseOutgoingHtml, tableHtml } from '../src/outgoing.js';
 
 const RECAP = 'Intro line.\n\n**What we covered**\n\n- one\n- two\n\n**Next**\nfoo';
 
@@ -22,8 +22,8 @@ describe('header spacers', () => {
   });
 
   it('never doubles an existing spacer (re-editing, or a U+00A0 line in the source)', () => {
-    const once = addHeaderSpacers('<p>a</p><p><strong>H</strong></p>');
-    expect(addHeaderSpacers(once)).toBe(once);
+    const once = addParagraphGaps('<p>a</p><p><strong>H</strong></p>').html;
+    expect(addParagraphGaps(once)).toEqual({ html: once, gaps: 0 });
     const html = renderMessageHtml('a\n\n \n\n**H**', [], 'markdown').html;
     expect(html).toBe('<p>a</p><p>&nbsp;</p><p><strong>H</strong></p>');
   });

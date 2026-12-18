@@ -898,11 +898,15 @@ Everything is optional — by default the token is captured from your browser.
   headings, quotes, images — is escaped and shown as written. The preview's
   `willSend.content` is the exact HTML that will be posted, and the preview's
   `html` shows it too.
-  - **Header spacing** (markdown): Teams draws paragraphs tightly, so a
-    bold-only header line after other content gets an empty `<p>&nbsp;</p>`
-    above it — never at the very top, never twice (an edit re-renders the
-    whole text). `header_spacing: false` turns it off. A paragraph holding
-    only U+00A0 is kept as a blank gap.
+  - **Gaps** (markdown): Teams draws paragraphs tightly, so a blank line
+    between paragraphs becomes an empty `<p>&nbsp;</p>`, as does the space above
+    a bold header line or a bold lead-in (`**Scope** (short)`) that follows a
+    list. A header stays tight to the text under it; none is added at the very
+    top or twice. The preview counts them in `gaps_applied`, and
+    `header_spacing: false` turns them off. Send and edit render alike.
+  - **Typed HTML** (markdown): a paragraph of only `&nbsp;` (or U+00A0) is a
+    blank gap; any other entity or tag shows as typed, and the preview's
+    `warnings` say so.
   - **`format: "html"`** sends a sanitised subset: `table`, `thead`, `tbody`,
     `tr`, `th`, `td`, `a` (`href` http/https/mailto), `strong`, `em`, `br`,
     `p`, `ul`, `ol`, `li`; the `colspan` attribute; and `style` limited to
@@ -919,8 +923,9 @@ Everything is optional — by default the token is captured from your browser.
     and sends nothing. `teams_send_message` and `teams_edit_message` keep the
     previewed draft server-side (the preview shows its `draft_id`), so the
     confirm call can be just `{ confirmToken }` — the message sent is exactly
-    the one previewed. (Drafts live as long as the token, are single use, and
-    do not survive a restart.)
+    the one previewed. When the token expires (10 minutes by default), call with
+    only `{ draft_id }` for a fresh preview and token of the same draft. (Drafts
+    are kept up to a day, are single use, and do not survive a restart.)
   - **Results** of send, edit and delete carry `time` (UTC), `time_local`
     (`tz`, else `TEAMS_TIME_ZONE`) and `conversation_id`; send and edit also
     return `mentions_resolved`.

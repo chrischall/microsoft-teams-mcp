@@ -13,7 +13,7 @@
 import { randomInt } from 'node:crypto';
 import { McpToolError } from '@chrischall/mcp-utils';
 import { escapeHtml, renderMarkdown } from '@chrischall/mcp-utils/rich';
-import { addHeaderSpacers, linkifyKeys, sanitiseOutgoingHtml, tableHtml, type LinkPattern, type TableSpec } from './outgoing.js';
+import { addParagraphGaps, literalMarkupWarnings, linkifyKeys, sanitiseOutgoingHtml, SPACER, tableHtml, type LinkPattern, type TableSpec } from './outgoing.js';
 
 /** `s` safe as HTML text or inside a quoted attribute (`'` → `&#39;`). */
 export { escapeHtml };
@@ -258,6 +258,8 @@ const MENTION_CLOSE = '\ue011';
 const PLACEHOLDER_CHARS = /[\ue010-\ue01f]/g;
 /** Stands in for a U+00A0-only line while Markdown renders (see {@link renderMessageHtml}). */
 const SPACER_MARK = '\ue012';
+/** Stands in for an `&nbsp;`-only line the same way. */
+const ENTITY_MARK = '\ue013';
 
 /**
  * The message body as Teams HTML, with each mention's first free occurrence
@@ -268,7 +270,7 @@ const SPACER_MARK = '\ue012';
  * `markdown` format: the subset described at {@link MESSAGE_FORMATS}.
  */
 export interface RenderOptions {
-  /** Markdown: an empty paragraph above a bold-only header after other content (default true). */
+  /** Markdown: a visible gap for a blank line between paragraphs and above a header (default true). */
   headerSpacing?: boolean;
   /** Markdown: ticket-key link patterns (`TEAMS_LINK_PATTERNS`); none by default. */
   linkPatterns?: readonly LinkPattern[];
@@ -276,12 +278,21 @@ export interface RenderOptions {
   table?: TableSpec;
 }
 
+export interface RenderedMessage {
+  html: string;
+  mentions: PlacedMention[];
+  /** Blank gaps added by `headerSpacing` (those the text itself holds are not counted). */
+  gaps: number;
+  /** What will show as typed although it looks like markup (Markdown only). */
+  warnings: string[];
+}
+
 export function renderMessageHtml(
   text: string,
   mentions: readonly MentionTarget[],
   format: MessageFormat = 'text',
   opts: RenderOptions = {},
-): { html: string; mentions: PlacedMention[] } {
+): RenderedMessage {
   const body = renderBody(text, mentions, format, opts);
   return opts.table !== undefined ? { ...body, html: body.html + tableHtml(opts.table) } : body;
 }
@@ -291,14 +302,14 @@ function renderBody(
   mentions: readonly MentionTarget[],
   format: MessageFormat,
   opts: RenderOptions,
-): { html: string; mentions: PlacedMention[] } {
+): RenderedMessage {
   if (format === 'html') {
     if (mentions.length > 0) {
       throw new McpToolError('Mentions cannot be used with format "html".', {
         hint: 'Use format "markdown" or "text" to @-mention, or drop the mentions.',
       });
     }
-    return { html: sanitiseOutgoingHtml(text), mentions: [] };
+    return { html: sanitiseOutgoingHtml(text), mentions: [], gaps: 0, warnings: [] };
   }
   const placed = placeMentions(text, mentions);
   const out: PlacedMention[] = placed.map((p, n) => ({
@@ -316,16 +327,21 @@ function renderBody(
       at = p.end;
     });
     src += clean(text.slice(at));
-    // A line holding only U+00A0 is a deliberate gap: Markdown would trim it away, so carry it through.
-    src = linkifyKeys(src, opts.linkPatterns ?? []).replace(/^[ \t]*\u00a0[\u00a0 \t]*$/gm, SPACER_MARK);
-    let html = renderMarkdown(src, { shortcode: emojiHtml })
-      .replace(new RegExp(`<p>${SPACER_MARK}</p>`, 'g'), '<p>&nbsp;</p>')
+    // A line holding only U+00A0 (or a typed &nbsp;) is a deliberate gap: Markdown would trim or escape it, so carry it
+    // through. One that is not a paragraph of its own (in a code block, say) is put back as it was typed.
+    src = linkifyKeys(src, opts.linkPatterns ?? [])
+      .replace(/^[ \t]*\u00a0[\u00a0 \t]*$/gm, SPACER_MARK)
+      .replace(/^[ \t]*&nbsp;[ \t]*$/gm, ENTITY_MARK);
+    const html = renderMarkdown(src, { shortcode: emojiHtml })
+      .replace(new RegExp(`<p>[${SPACER_MARK}${ENTITY_MARK}]</p>`, 'g'), SPACER)
+      .replaceAll(SPACER_MARK, '\u00a0')
+      .replaceAll(ENTITY_MARK, '&amp;nbsp;')
       .replace(new RegExp(`${MENTION_OPEN}(\\d+)${MENTION_CLOSE}`, 'g'), (_w, n: string) => mentionSpan(Number(n), out[Number(n)].displayName));
-    if (opts.headerSpacing !== false) html = addHeaderSpacers(html);
-    return { html, mentions: out };
+    const spaced = opts.headerSpacing !== false ? addParagraphGaps(html) : { html, gaps: 0 };
+    return { ...spaced, mentions: out, warnings: literalMarkupWarnings(html) };
   }
 
-  if (text === '' && placed.length === 0) return { html: '', mentions: out };
+  if (text === '' && placed.length === 0) return { html: '', mentions: out, gaps: 0, warnings: [] };
   let html = '';
   let at = 0;
   placed.forEach((p, n) => {
@@ -334,7 +350,7 @@ function renderBody(
     at = p.end;
   });
   html += renderPlain(text.slice(at));
-  return { html: `<p>${html}</p>`, mentions: out };
+  return { html: `<p>${html}</p>`, mentions: out, gaps: 0, warnings: [] };
 }
 
 /** `properties.mentions` — a JSON STRING, like every `properties` value. */

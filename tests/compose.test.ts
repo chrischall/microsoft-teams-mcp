@@ -169,7 +169,7 @@ describe('renderMessageHtml (markdown)', () => {
   });
 
   it('keeps line breaks in a paragraph and splits paragraphs on a blank line', () => {
-    expect(md('a\nb\n\nc').html).toBe('<p>a<br>b</p><p>c</p>');
+    expect(md('a\nb\n\nc').html).toBe('<p>a<br>b</p><p>&nbsp;</p><p>c</p>');
   });
 
   it('renders numbered and bulleted lists, keeping a numbered list\'s start', () => {
