@@ -5,6 +5,8 @@ import { registerSearchTools, matchesQuery } from '../../src/tools/search.js';
 import type { ChatServiceClient, GetMessagesOptions, RawMessage } from '../../src/chatsvc.js';
 import { UNTRUSTED_CONTENT_NOTE, UNTRUSTED_DESCRIPTION_SUFFIX } from '../../src/tools/untrusted.js';
 import { DAY, fakeChatsvc, ME, pinClock, rawConv, rawMsg } from './fake-chatsvc.js';
+import { messageWebUrl, parseMessageLink } from '../../src/tools/message-link.js';
+import { parseSearchQuery } from '../../src/tools/search-query.js';
 import type { SubstrateMessage, SubstratePage, SubstrateSearch, SubstrateSearchRequest } from '../../src/substrate.js';
 
 const NOW = 1_760_000_000_000;
@@ -158,7 +160,7 @@ describe('teams_search_messages', () => {
     pinClock(NOW);
     const { data } = await call(chatsvcWith(), { query: 'lunch' });
     const [hit] = data?.hits as Hit[];
-    expect(Object.keys(hit.message).sort()).toEqual(['edited', 'fromMe', 'id', 'sender', 'senderMri', 'text', 'time']);
+    expect(Object.keys(hit.message).sort()).toEqual(['edited', 'fromMe', 'id', 'sender', 'senderMri', 'text', 'time', 'webUrl']);
   });
 
   it('does not read a conversation whose newest activity is older than the window', async () => {
@@ -363,7 +365,7 @@ describe('teams_search_messages', () => {
     try {
       const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'teams_search_messages');
       expect(tool?.description).not.toMatch(/window-bound/);
-      expect(tool?.description).toMatch(/conversation and since apply to it too/);
+      expect(tool?.description).toMatch(/all of your history unless since/);
       const query = (tool?.inputSchema.properties as Record<string, { description?: string }>).query;
       expect(query.description).toMatch(/The scan requires every word/);
     } finally {
@@ -427,7 +429,7 @@ describe('teams_search_messages via Substrate', () => {
     expect(hits[0]).toEqual({
       conversation: { id: GROUP, title: 'Project Falcon', kind: 'group' },
       // Plain text kept as is; no fromMe (a hit carries no MRI); always an excerpt.
-      message: { id: String(NOW - 1 * MIN), time: new Date(NOW - 1 * MIN).toISOString(), sender: 'Me Myself', text: 'use <b> literally', excerpt: true },
+      message: { id: String(NOW - 1 * MIN), time: new Date(NOW - 1 * MIN).toISOString(), sender: 'Me Myself', text: 'use <b> literally', excerpt: true, webUrl: messageWebUrl(GROUP, String(NOW - 1 * MIN)) },
     });
     expect(hits[1]).toEqual({
       conversation: { id: CHANNEL, title: 'Design', kind: 'channel', team: 'Platform Team', teamName: 'Platform Team', teamId: expect.any(String), channelName: 'Design' },
@@ -439,10 +441,11 @@ describe('teams_search_messages via Substrate', () => {
         excerpt: true,
         subject: 'Release',
         replyTo: String(NOW - 4 * DAY),
+        webUrl: `${messageWebUrl(CHANNEL, String(NOW - 3 * DAY))}?parentMessageId=${NOW - 4 * DAY}`,
       },
     });
     expect(data?.substrate).toMatchObject({ pages_read: 1, results_read: 2 });
-    expect(substrate.searchMessages.mock.calls[0][0]).toEqual({ query: 'deploy', from: 0, size: 50, sentAfter: NOW - 30 * DAY });
+    expect(substrate.searchMessages.mock.calls[0][0]).toEqual({ query: 'deploy', from: 0, size: 50 });
   });
 
   it('names a conversation missing from the listing by its id and a kind read off the id', async () => {
@@ -459,7 +462,7 @@ describe('teams_search_messages via Substrate', () => {
       ...Array.from({ length: 50 }, (_, i) => sub(NOW - 50 * DAY - i * MIN, GROUP)),
     ];
     const substrate = fakeSubstrate(results);
-    const { data } = await call(chatsvcWith(), { query: 'deploy', limit: 200 }, substrate);
+    const { data } = await call(chatsvcWith(), { query: 'deploy', limit: 200, since: new Date(NOW - 30 * DAY).toISOString() }, substrate);
     expect(data?.hits as Hit[]).toHaveLength(50);
     expect(substrate.searchMessages).toHaveBeenCalledTimes(2);
     expect(data?.substrate).toMatchObject({ since: new Date(NOW - 30 * DAY).toISOString(), pages_read: 2 });
@@ -563,5 +566,158 @@ describe('teams_search_messages via Substrate', () => {
     const { data } = await call(chatsvcWith(), { query: 'deploy' }, fakeSubstrate([sub(NOW - MIN, GROUP)]));
     expect(data?.untrusted_content).toBe(true);
     expect(data?.note).toBe(UNTRUSTED_CONTENT_NOTE);
+  });
+});
+
+describe('parseSearchQuery', () => {
+  it('takes the Teams search box operators out of the words', () => {
+    expect(parseSearchQuery('aura "pr review" is:Messages from:"Ada Example" in:DevOps after:2026-04-01 before:2026-04-03')).toEqual({
+      words: 'aura "pr review"',
+      from: 'Ada Example',
+      in: 'DevOps',
+      after: Date.parse('2026-04-01T00:00:00Z'),
+      before: Date.parse('2026-04-03T00:00:00Z'),
+    });
+  });
+
+  it.each(['subjct:aura', 'is:unread', 'before:yesterday', 'before:2026-13-45', 'from:', 'from:a from:b'])('refuses %s instead of searching for it as a word', (q) => {
+    expect(() => parseSearchQuery(`deploy ${q}`)).toThrow();
+  });
+
+  it('leaves links, times, quoted text and a trailing colon alone', () => {
+    const q = 'https://e.example/x 10:30 "error:timeout" note: C:\\tmp';
+    expect(parseSearchQuery(q).words).toBe(q);
+  });
+
+  it('refuses a query of operators only', () => {
+    expect(() => parseSearchQuery('is:Messages')).toThrow(/word to search for/);
+  });
+});
+
+describe('matchesQuery: word forms and OR', () => {
+  it('matches other forms of a word, but a quoted phrase only as written', () => {
+    expect(matchesQuery('harness aura pr reviews', 'aura pr review')).toBe(true);
+    expect(matchesQuery('one review', 'reviews')).toBe(true);
+    expect(matchesQuery('we deploy', 'deployed')).toBe(true);
+    expect(matchesQuery('one review', '"reviews"')).toBe(false);
+    expect(matchesQuery('new', 'news')).toBe(false);
+  });
+
+  it('OR joins the terms beside it; a lower-case or is a word', () => {
+    expect(matchesQuery('deploy failed', 'deploy failed OR broken')).toBe(true);
+    expect(matchesQuery('deploy broken', 'deploy failed OR broken')).toBe(true);
+    expect(matchesQuery('broken', 'deploy failed OR broken')).toBe(false);
+    expect(matchesQuery('deploy', 'deploy or')).toBe(false);
+  });
+});
+
+describe('teams_search_messages: what a scan matches and says', () => {
+  const ROOT = NOW - 3 * DAY;
+  const post = (over: Partial<RawMessage> = {}) => ({ ...rawMsg(ROOT, { text: '<a href="https://wiki.example/pages/Aura-Guide">guide</a>', sender: 'Ada Example', conv: CHANNEL }), ...over });
+  const withChannel = (messages: RawMessage[]) => chatsvcWith({ getMessages: perConversation({ [CHANNEL]: messages }) });
+  const ids = (data?: Record<string, unknown>) => (data?.hits as Hit[]).map((h) => h.message.id);
+
+  it('finds a thread root by its subject, in scan mode, with a link to it', async () => {
+    pinClock(NOW);
+    const m = post({ properties: { subject: 'harness aura pr reviews' } });
+    const { data } = await call(withChannel([m]), { query: 'aura pr review is:Messages', mode: 'scan' });
+    expect(ids(data)).toEqual([String(ROOT)]);
+    const message = (data?.hits as { message: { subject: string; webUrl: string } }[])[0].message;
+    expect(message.subject).toBe('harness aura pr reviews');
+    expect(message.webUrl).toBe(messageWebUrl(CHANNEL, String(ROOT)));
+  });
+
+  it('matches link addresses and attachment names', async () => {
+    pinClock(NOW);
+    const file = { ...rawMsg(ROOT - MIN, { text: 'see attached', conv: CHANNEL }), properties: { files: JSON.stringify([{ fileName: 'Q4-forecast.xlsx', title: 'Q4-forecast.xlsx', objectUrl: 'https://x.sharepoint.com/Q4-forecast.xlsx' }]) } };
+    expect(ids((await call(withChannel([post(), file]), { query: 'aura-guide' })).data)).toEqual([String(ROOT)]);
+    expect(ids((await call(withChannel([post(), file]), { query: 'forecast' })).data)).toEqual([String(ROOT - MIN)]);
+  });
+
+  it('counts the channel and team name towards a match, but never matches on them alone', async () => {
+    pinClock(NOW);
+    const messages = [rawMsg(ROOT, { text: 'deploy is done', conv: CHANNEL }), rawMsg(ROOT - MIN, { text: 'lunch', conv: CHANNEL })];
+    expect(ids((await call(withChannel(messages), { query: 'deploy platform design' })).data)).toEqual([String(ROOT)]);
+    expect(ids((await call(withChannel(messages), { query: 'design' })).data)).toEqual([]);
+  });
+
+  it('links a thread reply with its root', async () => {
+    pinClock(NOW);
+    const { data } = await call(chatsvcWith(), { query: 'channel deploy reply' });
+    const url = (data?.hits as { message: { webUrl: string } }[])[0].message.webUrl;
+    expect(url).toBe(`${messageWebUrl(CHANNEL, String(NOW - 3 * DAY))}?parentMessageId=${NOW - 4 * DAY}`);
+    expect(parseMessageLink(url)).toEqual({ conversation: CHANNEL, messageId: String(NOW - 3 * DAY) });
+  });
+
+  it('applies from:, in:, after: and before: like the arguments, before: excluding its own day', async () => {
+    pinClock(NOW);
+    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    expect(ids((await call(chatsvcWith(), { query: 'deploy from:ada in:Falcon' })).data)).toEqual([String(NOW - 10 * MIN)]);
+    const old = (await call(chatsvcWith(), { query: `deploy after:${day(NOW - 100 * DAY)} before:${day(NOW - 30 * DAY)}` })).data;
+    expect(ids(old)).toEqual([String(NOW - 40 * DAY), String(NOW - 90 * DAY)]);
+  });
+
+  it('refuses an operator that contradicts an argument, and an unknown one', async () => {
+    const both = await call(chatsvcWith(), { query: 'deploy from:ada', from: 'bob' });
+    expect(errorText(both.result)).toMatch(/from: .*and the from argument/);
+    const unknown = await call(chatsvcWith(), { query: 'deploy folder:x' });
+    expect(unknown.result.isError).toBe(true);
+    expect(errorText(unknown.result)).toMatch(/folder:/);
+  });
+
+  it('a fallback says why, how to fix it and what the scan covered', async () => {
+    pinClock(NOW);
+    const fail = new McpToolError('no token', { hint: 'Click into the search box.' });
+    const { data } = await call(chatsvcWith(), { query: 'deploy' }, fakeSubstrate([], { fail }));
+    expect(data?.fallback).toMatchObject({
+      mode: 'scan',
+      reason: expect.stringContaining('no token'),
+      how_to_fix: expect.stringContaining('Click into the search box.'),
+      searched: { conversations: 3, since: new Date(NOW - 30 * DAY).toISOString() },
+    });
+    expect((data?.warnings as string[]).join(' ')).toMatch(/not a full search.*3 conversations/);
+  });
+
+  it('warns about what a scan left out: hidden channels, the conversation cap, the default window', async () => {
+    pinClock(NOW);
+    const hidden = rawConv('19:hidden0001@thread.tacv2', { topic: 'Muted', at: NOW - MIN, interest: 'NotInterested', spaceId: TEAM });
+    const chatsvc = fakeChatsvc([...CONVS, hidden], { getMessages: perConversation() });
+    const { data } = await call(chatsvc, { query: 'deploy', mode: 'scan', max_conversations: 1 });
+    expect(data?.scan).toMatchObject({ hidden_channels_skipped: 1, conversations_not_scanned: 2 });
+    const warnings = (data?.warnings as string[]).join(' ');
+    expect(warnings).toMatch(/1 hidden channel/);
+    expect(warnings).toMatch(/2 .*not scanned/);
+    expect(warnings).toMatch(/last 30 days/);
+  });
+
+  it('sort "relevance" puts a subject match above newer passing mentions', async () => {
+    pinClock(NOW);
+    const messages = [
+      rawMsg(NOW - MIN, { text: 'pr and aura, then a review', conv: CHANNEL }),
+      post({ properties: { subject: 'harness aura pr reviews' } }),
+    ];
+    const args = { query: 'aura pr review', limit: 1 };
+    expect(ids((await call(withChannel(messages), args)).data)).toEqual([String(NOW - MIN)]);
+    expect(ids((await call(withChannel(messages), { ...args, sort: 'relevance' })).data)).toEqual([String(ROOT)]);
+  });
+});
+
+describe('teams_search_messages via Substrate: operators and window', () => {
+  it('sends only the words, searches all history by default, and applies before: to what comes back', async () => {
+    pinClock(NOW);
+    const substrate = fakeSubstrate([sub(NOW - MIN, GROUP), sub(NOW - 200 * DAY, CHANNEL, { subject: 'harness aura pr reviews' })]);
+    const before = new Date(NOW - 100 * DAY).toISOString().slice(0, 10);
+    const { data } = await call(chatsvcWith(), { query: `aura pr review is:Messages before:${before}` }, substrate);
+    expect(substrate.searchMessages.mock.calls[0][0]).toEqual({ query: 'aura pr review', from: 0, size: 50 });
+    expect((data?.hits as Hit[]).map((h) => h.message.id)).toEqual([String(NOW - 200 * DAY)]);
+    expect(data?.substrate).not.toHaveProperty('since');
+  });
+
+  it('keeps paging past a page that is wholly newer than before:', async () => {
+    pinClock(NOW);
+    const results = [...Array.from({ length: 50 }, (_, i) => sub(NOW - (i + 1) * MIN, GROUP)), sub(NOW - 200 * DAY, GROUP)];
+    const before = new Date(NOW - 100 * DAY).toISOString();
+    const { data } = await call(chatsvcWith(), { query: `deploy before:${before}` }, fakeSubstrate(results));
+    expect(data?.hits).toHaveLength(1);
   });
 });

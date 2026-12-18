@@ -18,7 +18,7 @@ import { sanitizeExportFileName, type ExportSink } from '@chrischall/mcp-utils/e
 import type { ChatServiceClient } from '../chatsvc.js';
 import type { FileAttachment, ImageAttachment, NormalisedMessage } from '../model.js';
 import type { SharePointClient } from '../sharepoint.js';
-import { degradeHint, hostOf, MAX_FILE_BYTES } from './attachment.js';
+import { degradeHint, hostOf, imageExt, MAX_FILE_BYTES } from './attachment.js';
 import { wrapApiError } from './errors.js';
 
 /** Downloads in flight at once. */
@@ -64,14 +64,6 @@ export interface AttachmentOutcome {
   written: WrittenAttachment[];
   skipped: number;
   unsaved: UnsavedAttachment[];
-}
-
-const IMAGE_EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' };
-
-/** A file extension for an image MIME type: `image/png` → `png`, `image/jpeg` → `jpg`. */
-function imageExt(mimeType: string): string {
-  const base = mimeType.split(';')[0].trim().toLowerCase();
-  return IMAGE_EXT[base] ?? (base.replace(/^image\//, '').replace(/[^a-z0-9]/g, '') || 'img');
 }
 
 /** Why a fetch failed, in one line: the error and its hint. */

@@ -174,7 +174,7 @@ read only from the request header, never from page storage.
   until it is within 5 minutes of expiring.
 - **It falls back to scanning.** In the default `mode: "auto"`, when no Substrate
   token can be captured or the search fails, the tool scans recent conversations
-  instead (`source: "scan"`, with a `fallback_reason`), and does not wait on
+  instead (`source: "scan"`, with `fallback` saying why), and does not wait on
   another capture for 10 minutes. `mode: "substrate"` fails instead;
   `mode: "scan"` never touches Substrate.
 
@@ -614,26 +614,33 @@ Everything is optional — by default the token is captured from your browser.
   only), plain text, subject and `replyTo` (a channel reply's root) — read it in context
   with `teams_list_messages`. `conversation` narrows to one chat or
   channel (id or name, as in `teams_list_messages`), `from` to senders
-  whose display name contains it, `since` (ISO 8601; default the last 30 days)
+  whose display name contains it, `since` (ISO 8601)
   sets how far back to look, `limit` caps the hits (default 25, max 200;
-  `total_hits` and `truncated` say when there were more). `source` says which
-  path answered:
+  `total_hits` and `truncated` say when there were more), and `sort:
+  "relevance"` ranks subject and whole-phrase matches above the newest. `query`
+  also takes the Teams search box operators `is:Messages`, `from:`, `in:`,
+  `after:` and `before:` (dates in UTC; `before:` excludes its own day); any other
+  `word:value` is refused — quote it to search for the text. Each hit has a
+  `webUrl` that opens it in Teams. `source` says which path answered:
   - `"substrate"` (the default, `mode: "auto"`) — Teams' own search through
     [Microsoft Substrate](#substrate-search): matched the way the Teams search
     box matches (words ANDed with stemming, so `deploy` also finds
     "deployed"; `"quoted phrases"`; `OR`), across all of your conversations
-    rather than the most recent ones. `conversation` and `since` are sent to
-    Substrate itself; `from` is applied to what it returns, 50 results a page,
+    rather than the most recent ones, and all of your history unless `since` is
+    given. `conversation` and `since` are sent to
+    Substrate itself; `from` and `before:` are applied to what it returns, 50 results a page,
     up to 10 pages. Its text is Substrate's plain-text preview of the message
     (at most ~255 characters), so every hit is marked `excerpt: true`, and its
     hits carry no `fromMe` (Substrate does not say who you are on a hit).
     `substrate` reports the pages read and how many results the filters
     dropped. A conversation missing from your listing is named by its id.
-  - `"scan"` — when Substrate is unavailable or fails (`fallback_reason` says
-    why), or with `mode: "scan"`. Every word of `query` must appear (any
-    order, ignoring case; `"quoted words"` match as a phrase); the
+  - `"scan"` — when Substrate is unavailable or fails (`fallback` says why,
+    how to fix it and what was covered), or with `mode: "scan"`. `warnings`
+    list what the scan left out. Every word of `query`, or another form of it
+    (`reviews` finds `review`), must appear in the text, subject, links,
+    attachment names, or the channel and team name (any order, ignoring case; `"quoted words"` match as a phrase); the
     `max_conversations` (default 100, max 500) most recently active
-    conversations with activity since the cutoff are read back to it, four at
+    conversations with activity since the cutoff (default 30 days ago) are read back to it, four at
     a time, and `scan` reports how many were read, how many the window or the
     cap left out, and any read only partly (1,000 messages each). Live, 100
     conversations took about 15 seconds — narrow with `conversation` or
@@ -649,6 +656,9 @@ Everything is optional — by default the token is captured from your browser.
   `path` instead; `dest` saves into that folder instead (a git worktree's inbox, say; same
   allowed folders as an export's `dest`), and a file already saved there with the same
   name and bytes is not saved again: its `path` comes back with `alreadySaved: true`.
+  An inline image is saved the same way (`<ref>.jpg`, `.png`, …). A hosted server that
+  can neither save nor make a link says so instead of returning the contents. When
+  `TEAMS_OUTPUT_DIR` is set, only it and `TEAMS_EXPORT_DIRS` are allowed as `dest`.
   `ref` matches ignoring case, and a file without its extension.
   A shared file over 25 MiB is never read into the result: it is downloaded
   **once** and handed over unconverted, with a `note` — saved to that folder on
@@ -895,11 +905,15 @@ Everything is optional — by default the token is captured from your browser.
   headings, quotes, images — is escaped and shown as written. The preview's
   `willSend.content` is the exact HTML that will be posted, and the preview's
   `html` shows it too.
-  - **Header spacing** (markdown): Teams draws paragraphs tightly, so a
-    bold-only header line after other content gets an empty `<p>&nbsp;</p>`
-    above it — never at the very top, never twice (an edit re-renders the
-    whole text). `header_spacing: false` turns it off. A paragraph holding
-    only U+00A0 is kept as a blank gap.
+  - **Gaps** (markdown): Teams draws paragraphs tightly, so a blank line
+    between paragraphs becomes an empty `<p>&nbsp;</p>`, as does the space above
+    a bold header line or a bold lead-in (`**Scope** (short)`) that follows a
+    list. A header stays tight to the text under it; none is added at the very
+    top or twice. The preview counts them in `gaps_applied`, and
+    `header_spacing: false` turns them off. Send and edit render alike.
+  - **Typed HTML** (markdown): a paragraph of only `&nbsp;` (or U+00A0) is a
+    blank gap; any other entity or tag shows as typed, and the preview's
+    `warnings` say so.
   - **`format: "html"`** sends a sanitised subset: `table`, `thead`, `tbody`,
     `tr`, `th`, `td`, `a` (`href` http/https/mailto), `strong`, `em`, `br`,
     `p`, `ul`, `ol`, `li`; the `colspan` attribute; and `style` limited to
@@ -916,8 +930,9 @@ Everything is optional — by default the token is captured from your browser.
     and sends nothing. `teams_send_message` and `teams_edit_message` keep the
     previewed draft server-side (the preview shows its `draft_id`), so the
     confirm call can be just `{ confirmToken }` — the message sent is exactly
-    the one previewed. (Drafts live as long as the token, are single use, and
-    do not survive a restart.)
+    the one previewed. When the token expires (10 minutes by default), call with
+    only `{ draft_id }` for a fresh preview and token of the same draft. (Drafts
+    are kept up to a day, are single use, and do not survive a restart.)
   - **Results** of send, edit and delete carry `time` (UTC), `time_local`
     (`tz`, else `TEAMS_TIME_ZONE`) and `conversation_id`; send and edit also
     return `mentions_resolved`.

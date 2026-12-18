@@ -18,7 +18,8 @@
  *    {@link MAX_SUBSTRATE_PAGES} pages were read. Hit text is Substrate's
  *    plain-text preview (`excerpt: true`), and hits carry no `fromMe` (no
  *    sender MRI). "auto" still falls back to the scan on ANY Substrate
- *    failure, reporting `fallback_reason`.
+ *    failure, reporting `fallback` (why, how to fix it, what was covered).
+ *    With no `since` it searches all history, as the Teams search box does.
  *
  * 2. SCAN (fallback, or `mode: "scan"`). The chat service has no search
  *    endpoint, so this is a bounded CLIENT-SIDE SCAN: one listing picks the
@@ -55,6 +56,8 @@ import {
 } from '../model.js';
 import type { SubstrateMessage, SubstrateSearch } from '../substrate.js';
 import { arrivalMs, resolveListed } from './conversation.js';
+import { messageWebUrl } from './message-link.js';
+import { matchesGroups, parseSearchQuery, queryGroups, relevance } from './search-query.js';
 import { CONFIRM_CONCURRENCY, isUnreachable } from './confirm.js';
 import { conversationName, enrichTitles, participantsOf, type ConversationName } from './titles.js';
 import { wrapApiError } from './errors.js';
@@ -64,7 +67,7 @@ import { workMeta } from './hints.js';
 const DEFAULT_LIMIT = 25;
 const MAX_LIMIT = 200;
 
-/** The window searched when `since` is not given. */
+/** The window a SCAN searches when `since` is not given (Substrate searches all history). */
 export const DEFAULT_SINCE_DAYS = 30;
 const DAY_MS = 86_400_000;
 
@@ -92,30 +95,27 @@ export const MAX_SUBSTRATE_PAGES = 10;
 const MODES = ['auto', 'substrate', 'scan'] as const;
 type Mode = (typeof MODES)[number];
 
-/**
- * The query's terms, lowercased: whitespace-separated words, a `"quoted
- * phrase"` kept whole.
- */
-function queryTerms(query: string): string[] {
-  const terms: string[] = [];
-  for (const [, phrase, word] of query.toLowerCase().matchAll(/"([^"]*)"|(\S+)/g)) {
-    const t = (phrase ?? word ?? '').replace(/"/g, '').trim();
-    if (t !== '') terms.push(t);
-  }
-  return terms;
+const SORTS = ['newest', 'relevance'] as const;
+
+/** Whether `text` matches `query` as the scan matches it (see `search-query.ts`). */
+export function matchesQuery(text: string, query: string): boolean {
+  return matchesGroups(queryGroups(query), text);
 }
 
-/**
- * Whether `text` matches `query`: every term (word or `"quoted phrase"`)
- * appears in it, in any order, ignoring case. A query with no terms matches
- * nothing.
- */
-export function matchesQuery(text: string, query: string): boolean {
-  const terms = queryTerms(query);
-  if (terms.length === 0) return false;
-  const haystack = text.toLowerCase();
-  return terms.every((t) => haystack.includes(t));
+/** The link to a hit; a thread reply's also names its root, so Teams opens the thread. */
+function hitUrl(conversationId: string, id: string, root: string | undefined): string {
+  return messageWebUrl(conversationId, id) + (root !== undefined && root !== id ? `?parentMessageId=${root}` : '');
 }
+
+/** Everything a scan matches of a message itself: its text, subject, links and attachment names. */
+function ownText(m: NormalisedMessage): string {
+  return [m.subject, m.text, ...(m.links ?? []).flatMap((l) => [l.text, l.href]), ...m.attachments.files.map((f) => f.name)]
+    .filter((t) => t !== undefined)
+    .join('\n');
+}
+
+/** A channel's own and team name, which count towards a match (a chat's title does not). */
+const placeText = (s: ConversationSummary): string => (s.kind === 'channel' ? `${s.title}\n${s.team ?? ''}` : '');
 
 /** What a hit carries of its message: no attachments or reactions, which a search does not need. */
 type HitMessage = Omit<NormalisedMessage, 'attachments' | 'reactions' | 'deleted'>;
@@ -137,9 +137,9 @@ interface Hit {
   message: HitMessage | SubstrateHitMessage;
 }
 
-function hitMessage(m: NormalisedMessage): HitMessage {
+function hitMessage(m: NormalisedMessage, conversationId: string): HitMessage {
   const { attachments: _a, reactions: _r, deleted: _d, ...rest } = m;
-  return rest;
+  return { ...rest, webUrl: hitUrl(conversationId, m.id, m.replyTo) };
 }
 
 /** A hit's conversation: its id and its name — title, kind, team, and an untitled chat's participants. */
@@ -149,12 +149,17 @@ function hitConversation(s: ConversationSummary): Hit['conversation'] {
 
 /** What both paths are asked for. */
 interface SearchArgs {
+  /** The query without its operators. */
   query: string;
   /** The one conversation named, resolved against the listing. */
   target?: ConversationSummary;
   fromLc?: string;
-  cutoff: number;
+  /** Epoch ms; absent when neither `since` nor `after:` was given. */
+  cutoff?: number;
+  /** Epoch ms, exclusive. */
+  before?: number;
   cap: number;
+  sort: (typeof SORTS)[number];
 }
 
 export function registerSearchTools(
@@ -168,20 +173,24 @@ export function registerSearchTools(
       description:
         'Find messages by text across the chats and channels the signed-in user is in. Hits come ' +
         'newest first, each with its conversation (id, title, kind, team) and the message (id, time ' +
-        'ISO 8601, sender, fromMe (scan only), text, subject, replyTo for a channel reply); read a hit in context ' +
+        'ISO 8601, sender, fromMe (scan only), text, subject, replyTo for a channel reply, and webUrl, a link that opens it in Teams); read a hit in context ' +
         'with teams_list_messages. conversation narrows to one chat or channel (id or name); from ' +
         'keeps messages whose sender display name contains it; since (ISO 8601) sets how far back to ' +
-        `look (default the last ${DEFAULT_SINCE_DAYS} days); limit caps the hits (default ` +
+        'look. query also takes the Teams search box operators is:Messages, from:, in: (a chat or channel), after: and before: ' +
+        '(dates, UTC; before: excludes its own day); any other word:value is refused, so quote it to search for it as text. ' +
+        'sort "relevance" ranks subject and whole-phrase matches first instead of the newest. ' +
+        `limit caps the hits (default ` +
         `${DEFAULT_LIMIT}, max ${MAX_LIMIT}; total_hits and truncated say when there were more). ` +
         'source says which path answered. mode "auto" (default) uses Teams\' own search (Microsoft ' +
         'Substrate: matched the way the Teams search box matches — words ANDed with stemming, "quoted ' +
-        'phrases", OR — and fast; conversation and since apply to it too; its text is a plain-text preview ' +
+        'phrases", OR — and fast; it searches all of your history unless since is given; its text is a plain-text preview ' +
         'of up to ~255 characters, marked excerpt: true, and its hits carry no fromMe) and falls back to a ' +
-        'scan, with fallback_reason, when Substrate is unavailable or fails — its token is captured from a Teams tab the first time, so a first ' +
+        'scan when Substrate is unavailable or fails — a much weaker search, so fallback says why, how to fix it and what was covered, and warnings what it may have missed: tell the user. Its token is captured from a Teams tab the first time, so a first ' +
         'search may need you to run any search in the Teams search box. mode "substrate" uses only ' +
         'Substrate (an error rather than a fallback); mode "scan" only scans. The SCAN requires every ' +
-        'word of query to appear in the message text (any order, ignoring case; "quoted words" match ' +
-        `as a phrase) and reads the ${DEFAULT_SCANNED_CONVERSATIONS} (max_conversations, up to ` +
+        'word of query (or another form of it: reviews finds review) to appear in the message text, subject, links, ' +
+        'attachment names or channel and team name (any order, ignoring case; "quoted words" match ' +
+        `as a phrase; OR joins the two terms beside it), goes back ${DEFAULT_SINCE_DAYS} days unless since is given, and reads the ${DEFAULT_SCANNED_CONVERSATIONS} (max_conversations, up to ` +
         `${MAX_SCANNED_CONVERSATIONS}) most recently active conversations with activity since the ` +
         'cutoff back to it (channels hidden in Teams are skipped unless named); scan reports what was ' +
         'read and what the bounds left out — a busy window can take a while, so narrow with ' +
@@ -193,11 +202,12 @@ export function registerSearchTools(
       inputSchema: {
         query: z
           .string()
-          .refine((s) => queryTerms(s).length > 0, { message: 'query must contain a word to search for' })
+          .refine((s) => queryGroups(s).length > 0, { message: 'query must contain a word to search for' })
           .describe(
             'Words to find in the message text, ignoring case. Substrate (the default) matches the way the ' +
               'Teams search box does (words ANDed with stemming, "quoted phrases", OR). The scan requires ' +
-              'every word to appear verbatim, any order; words in double quotes match as one phrase.',
+              'every word, in any order; words in double quotes match as one phrase. Operators: is:Messages, from:, in:, ' +
+              'after:, before: (e.g. from:"Ada Example" after:2026-04-01).',
           ),
         conversation: z
           .string()
@@ -218,7 +228,7 @@ export function registerSearchTools(
           .refine((s) => !Number.isNaN(Date.parse(s)), { message: 'since must be an ISO 8601 date-time' })
           .optional()
           .describe(
-            `Only messages at or after this ISO 8601 date-time (default ${DEFAULT_SINCE_DAYS} days ago). ` +
+            `Only messages at or after this ISO 8601 date-time (default: no limit, but ${DEFAULT_SINCE_DAYS} days ago for a scan). ` +
               'An older since makes a scan search further back and take longer.',
           ),
         limit: z
@@ -228,6 +238,10 @@ export function registerSearchTools(
           .max(MAX_LIMIT)
           .optional()
           .describe(`Maximum hits to return, newest kept (default ${DEFAULT_LIMIT}, max ${MAX_LIMIT}).`),
+        sort: z
+          .enum(SORTS)
+          .optional()
+          .describe('"newest" (default), or "relevance": subject and whole-phrase matches first, so limit keeps the best hits rather than the newest.'),
         max_conversations: z
           .number()
           .int()
@@ -249,21 +263,27 @@ export function registerSearchTools(
           ),
       },
     },
-    async ({ query, conversation, from, since, limit, max_conversations, mode }) => {
+    async ({ query, conversation, from, since, limit, sort, max_conversations, mode }) => {
       try {
+        const parsed = parseSearchQuery(query);
+        const inConversation = oneOf('in', parsed.in, 'conversation', conversation);
+        const sender = oneOf('from', parsed.from, 'from', from);
+        const bounds = [parsed.after, since !== undefined ? Date.parse(since) : undefined].filter((t) => t !== undefined);
         const [raw, me] = await Promise.all([chatsvc.listConversations(), chatsvc.meMri()]);
-        const cutoff = since !== undefined ? Date.parse(since) : Date.now() - DEFAULT_SINCE_DAYS * DAY_MS;
-        const target = conversation !== undefined ? await resolveListed(chatsvc, raw, me, conversation, 'search') : undefined;
+        const target = inConversation !== undefined ? await resolveListed(chatsvc, raw, me, inConversation, 'search') : undefined;
         const args: SearchArgs = {
-          query,
+          query: parsed.words,
           ...(target !== undefined ? { target } : {}),
-          ...(from !== undefined ? { fromLc: from.trim().toLowerCase() } : {}),
-          cutoff,
+          ...(sender !== undefined ? { fromLc: sender.trim().toLowerCase() } : {}),
+          ...(bounds.length > 0 ? { cutoff: Math.max(...bounds) } : {}),
+          ...(parsed.before !== undefined ? { before: parsed.before } : {}),
           cap: limit ?? DEFAULT_LIMIT,
+          sort: sort ?? 'newest',
         };
 
         const m: Mode = mode ?? 'auto';
         let fallbackReason: string | undefined;
+        let howToFix: string | undefined;
         if (m !== 'scan') {
           const unavailable =
             substrate === undefined
@@ -286,22 +306,47 @@ export function registerSearchTools(
               });
             } catch (err) {
               if (m === 'substrate') throw err;
-              fallbackReason = wrapApiError(err, 'search with Substrate').message;
+              const why = wrapApiError(err, 'search with Substrate');
+              fallbackReason = why.message;
+              howToFix = why.hint;
             }
           }
         }
 
+        const { warnings, covered, ...scanned } = await scanSearch(chatsvc, raw, me, args, max_conversations);
         return untrustedResult({
           query,
           source: 'scan',
-          ...(fallbackReason !== undefined ? { fallback_reason: fallbackReason } : {}),
-          ...(await scanSearch(chatsvc, raw, me, args, max_conversations)),
+          ...(fallbackReason !== undefined
+            ? {
+                fallback_reason: fallbackReason,
+                fallback: { mode: 'scan', reason: fallbackReason, ...(howToFix !== undefined ? { how_to_fix: howToFix } : {}), searched: covered },
+              }
+            : {}),
+          warnings: [
+            ...(fallbackReason !== undefined
+              ? [`Teams' own search did not run, so this is not a full search: it read ${covered.conversations} conversations back to ${covered.since}.`]
+              : []),
+            ...warnings,
+          ],
+          ...scanned,
         });
       } catch (err) {
         throw wrapApiError(err, 'search messages');
       }
     },
   );
+}
+
+/** The value of an operator or the argument that means the same; both, when they differ, is an error. */
+function oneOf(operator: string, inQuery: string | undefined, argument: string, given: string | undefined): string | undefined {
+  if (inQuery !== undefined && given !== undefined && inQuery.trim().toLowerCase() !== given.trim().toLowerCase()) {
+    throw new McpToolError(`query has ${operator}: ${JSON.stringify(inQuery)} and the ${argument} argument is ${JSON.stringify(given)}.`, {
+      kind: 'unknown',
+      hint: 'Pass only one of them.',
+    });
+  }
+  return given ?? inQuery;
 }
 
 /** A conversation's summary from the listing, or a bare one named by its id when the listing lacks it. */
@@ -317,7 +362,7 @@ async function substrateSearch(
   chatsvc: ChatServiceClient,
   raw: readonly RawConversation[],
   me: string,
-  { query, target, fromLc, cutoff, cap }: SearchArgs,
+  { query, target, fromLc, cutoff, before, cap, sort }: SearchArgs,
   force: boolean,
 ): Promise<Record<string, unknown>> {
   const found: { hit: SubstrateMessage; at: number }[] = [];
@@ -334,9 +379,10 @@ async function substrateSearch(
         query,
         from: offset,
         size: SUBSTRATE_PAGE_SIZE,
-        // Both restrictions are verified server-side; the checks below stay as a backstop.
+        // Both restrictions are verified server-side; the checks below stay as a backstop. `before` is not verified
+        // there (a bound it mis-reads would silently find nothing), so it is applied here only.
         ...(target !== undefined ? { conversationId: target.id } : {}),
-        sentAfter: cutoff,
+        ...(cutoff !== undefined ? { sentAfter: cutoff } : {}),
       },
       force ? { force } : undefined,
     );
@@ -349,22 +395,23 @@ async function substrateSearch(
     let anyInWindow = false;
     for (const r of page.results) {
       const at = r.time !== undefined ? Date.parse(r.time) : NaN;
-      if (Number.isFinite(at) && at < cutoff) {
+      if (cutoff !== undefined && Number.isFinite(at) && at < cutoff) {
         filteredOut++;
         continue;
       }
       // An undated hit counts as inside the window: Substrate returned it, and dropping it would hide it.
       anyInWindow = true;
-      if (target !== undefined && r.conversationId !== target.id) filteredOut++;
+      if (before !== undefined && !(at < before)) filteredOut++;
+      else if (target !== undefined && r.conversationId !== target.id) filteredOut++;
       else if (fromLc !== undefined && !(r.sender ?? '').toLowerCase().includes(fromLc)) filteredOut++;
       else found.push({ hit: r, at });
     }
     // Newest first, so a page wholly before the cutoff means everything after it is too.
-    if (!more || page.results.length === 0 || found.length > cap || !anyInWindow) break;
+    // Ranking by relevance needs every result, not just the newest.
+    if (!more || page.results.length === 0 || (sort === 'newest' && found.length > cap) || !anyInWindow) break;
   }
 
-  found.sort((a, b) => (Number.isFinite(b.at) ? b.at : 0) - (Number.isFinite(a.at) ? a.at : 0));
-  const kept = found.slice(0, cap);
+  const kept = ranked(found, sort, query, ({ hit }) => [hit.subject ?? '', hit.text]).slice(0, cap);
 
   const listed = new Map(raw.map((c) => [c.id, c]));
   const summaries = [...new Map(kept.map(({ hit }) => [hit.conversationId, summaryFor(hit.conversationId, listed, raw, me)])).values()];
@@ -385,14 +432,14 @@ async function substrateSearch(
       excerpt: true as const,
       ...(hit.subject !== undefined ? { subject: hit.subject } : {}),
       ...(hit.replyTo !== undefined ? { replyTo: hit.replyTo } : {}),
+      ...(hit.messageId !== undefined ? { webUrl: hitUrl(hit.conversationId, hit.messageId, hit.replyTo) } : {}),
     },
   }));
 
   // Exact when Substrate ran out; otherwise its own (approximate) count, which
   // only means anything when nothing was filtered out of what it returned.
   const totalHits = more && filteredOut === 0 && total !== undefined ? Math.max(total, found.length) : found.length;
-  const sinceIso = new Date(cutoff).toISOString();
-  const pageCapped = pages >= MAX_SUBSTRATE_PAGES && more && found.length <= cap;
+  const pageCapped = pages >= MAX_SUBSTRATE_PAGES && more && (sort === 'relevance' || found.length <= cap);
 
   return {
     total_hits: totalHits,
@@ -402,12 +449,12 @@ async function substrateSearch(
           truncated: {
             total: totalHits,
             returned: kept.length,
-            hint: `Only the newest ${kept.length} hits were returned; pass a larger limit (max ${MAX_LIMIT}) or narrow with conversation, from or since.`,
+            hint: `Only the ${sort === 'relevance' ? 'best' : 'newest'} ${kept.length} hits were returned; pass a larger limit (max ${MAX_LIMIT}) or narrow with conversation, from or since.`,
           },
         }
       : {}),
     substrate: {
-      since: sinceIso,
+      ...(cutoff !== undefined ? { since: new Date(cutoff).toISOString() } : {}),
       pages_read: pages,
       results_read: resultsRead,
       results_filtered_out: filteredOut,
@@ -424,18 +471,31 @@ async function substrateSearch(
   };
 }
 
+/** `found` in the order asked for: newest first, or best match first with the newest breaking ties. */
+function ranked<T extends { at: number }>(found: T[], sort: SearchArgs['sort'], query: string, fields: (f: T) => [subject: string, text: string]): T[] {
+  const time = (f: T) => (Number.isFinite(f.at) ? f.at : 0);
+  const groups = queryGroups(query);
+  return found
+    .map((f) => ({ f, score: sort === 'relevance' ? relevance(groups, ...fields(f)) : 0 }))
+    .sort((a, b) => b.score - a.score || time(b.f) - time(a.f))
+    .map(({ f }) => f);
+}
+
 /** The scan path: read the most recently active conversations back to the cutoff and match locally. */
 async function scanSearch(
   chatsvc: ChatServiceClient,
   raw: readonly RawConversation[],
   me: string,
-  { query, target, fromLc, cutoff, cap }: SearchArgs,
+  { query, target, fromLc, cutoff: givenCutoff, before, cap, sort }: SearchArgs,
   maxConversations: number | undefined,
-): Promise<Record<string, unknown>> {
+): Promise<Record<string, unknown> & { warnings: string[]; covered: { conversations: number; since: string } }> {
+  const groups = queryGroups(query);
+  const cutoff = givenCutoff ?? Math.min(Date.now(), before ?? Infinity) - DEFAULT_SINCE_DAYS * DAY_MS;
   // The conversations to read: the one named, else every one with activity
   // inside the window, most recent first, hidden channels left out.
   let targets: ConversationSummary[];
   let outsideWindow = 0;
+  let hiddenSkipped = 0;
   if (target !== undefined) {
     targets = [target];
   } else {
@@ -443,8 +503,11 @@ async function scanSearch(
     // Only what the listing carries: the self-chat is searched when Teams lists it, or when named.
     for (const c of raw) {
       const summary = conversationSummary(c, me, raw);
-      if (summary.hidden === true) continue;
       const newest = newestActivityMs(c);
+      if (summary.hidden === true) {
+        if (newest === undefined || newest >= cutoff) hiddenSkipped++;
+        continue;
+      }
       // A conversation the listing gives no time for is read anyway, last.
       if (newest !== undefined && newest < cutoff) outsideWindow++;
       else inWindow.push({ summary, newest: newest ?? 0 });
@@ -472,11 +535,11 @@ async function scanSearch(
         onCapped: () => (capped = true),
       });
       const hits = fetched.filter((m) => {
-        if (!isUserMessage(m)) return false;
+        if (!isUserMessage(m) || (before !== undefined && !(arrivalMs(m) < before))) return false;
         const n = normaliseMessage(m, me);
         if (n.deleted) return false;
         if (fromLc !== undefined && !n.sender.toLowerCase().includes(fromLc)) return false;
-        return matchesQuery(n.subject !== undefined ? `${n.subject}\n${n.text}` : n.text, query);
+        return matchesGroups(groups, ownText(n), placeText(summary));
       });
       return { kind: 'read', hits, seen: fetched.length, capped };
     } catch (error) {
@@ -504,19 +567,27 @@ async function scanSearch(
   // Every read failing is a failure of the call (a revoked token, a rate limit), not of one conversation.
   if (failed.length > 0 && !anyRead) throw failed[0].error;
 
-  found.sort((a, b) => (Number.isFinite(b.at) ? b.at : 0) - (Number.isFinite(a.at) ? a.at : 0));
-  const kept = found.slice(0, cap);
+  const kept = ranked(found, sort, query, ({ message }) => [message.subject ?? '', message.text]).slice(0, cap);
 
   // Only conversations that are returned are titled (an untitled chat's title costs a read).
   const named = [...new Map([...kept.map((h) => h.summary), ...partial, ...failed.map((f) => f.summary)].map((s) => [s.id, s])).values()];
   const titled = new Map((await enrichTitles(chatsvc, raw, me, named)).map((s) => [s.id, s]));
   const final = (s: ConversationSummary): ConversationSummary => titled.get(s.id) ?? s;
 
-  const hits: Hit[] = kept.map((h) => ({ conversation: hitConversation(final(h.summary)), message: hitMessage(h.message) }));
+  const hits: Hit[] = kept.map((h) => ({ conversation: hitConversation(final(h.summary)), message: hitMessage(h.message, h.summary.id) }));
   const sinceIso = new Date(cutoff).toISOString();
   const leftOut = notScanned > 0 || partial.length > 0;
+  const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const warnings = [
+    ...(givenCutoff === undefined ? [`Only ${before === undefined ? `the last ${DEFAULT_SINCE_DAYS} days` : `the ${DEFAULT_SINCE_DAYS} days up to before:`} were searched; pass since to go further back.`] : []),
+    ...(notScanned > 0 ? [`${plural(notScanned, 'less recently active conversation')} not scanned (max_conversations ${maxScanned}).`] : []),
+    ...(partial.length > 0 ? [`${plural(partial.length, 'busy conversation')} read only in part (the newest ${MAX_RAW_PER_CONVERSATION} messages).`] : []),
+    ...(hiddenSkipped > 0 ? [`${plural(hiddenSkipped, 'hidden channel')} skipped; name one with conversation to search it.`] : []),
+  ];
 
   return {
+    warnings,
+    covered: { conversations: scanned.length, since: sinceIso },
     total_hits: found.length,
     hits,
     ...(found.length > kept.length
@@ -524,7 +595,7 @@ async function scanSearch(
           truncated: {
             total: found.length,
             returned: kept.length,
-            hint: `Only the newest ${kept.length} of ${found.length} hits were returned; pass a larger limit (max ${MAX_LIMIT}) or narrow with conversation, from or since.`,
+            hint: `Only the ${sort === 'relevance' ? 'best' : 'newest'} ${kept.length} of ${found.length} hits were returned; pass a larger limit (max ${MAX_LIMIT}) or narrow with conversation, from or since.`,
           },
         }
       : {}),
@@ -534,6 +605,7 @@ async function scanSearch(
       conversations_scanned: scanned.length,
       conversations_outside_window: outsideWindow,
       conversations_not_scanned: notScanned,
+      ...(hiddenSkipped > 0 ? { hidden_channels_skipped: hiddenSkipped } : {}),
       messages_scanned: messagesScanned,
       skipped_unreachable: unreachable,
       ...(partial.length > 0 ? { partially_scanned: partial.map((s) => ({ id: s.id, title: final(s).title, ...participantsOf(final(s)) })) } : {}),
