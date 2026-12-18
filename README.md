@@ -174,7 +174,7 @@ read only from the request header, never from page storage.
   until it is within 5 minutes of expiring.
 - **It falls back to scanning.** In the default `mode: "auto"`, when no Substrate
   token can be captured or the search fails, the tool scans recent conversations
-  instead (`source: "scan"`, with a `fallback_reason`), and does not wait on
+  instead (`source: "scan"`, with `fallback` saying why), and does not wait on
   another capture for 10 minutes. `mode: "substrate"` fails instead;
   `mode: "scan"` never touches Substrate.
 
@@ -614,26 +614,33 @@ Everything is optional — by default the token is captured from your browser.
   only), plain text, subject and `replyTo` (a channel reply's root) — read it in context
   with `teams_list_messages`. `conversation` narrows to one chat or
   channel (id or name, as in `teams_list_messages`), `from` to senders
-  whose display name contains it, `since` (ISO 8601; default the last 30 days)
+  whose display name contains it, `since` (ISO 8601)
   sets how far back to look, `limit` caps the hits (default 25, max 200;
-  `total_hits` and `truncated` say when there were more). `source` says which
-  path answered:
+  `total_hits` and `truncated` say when there were more), and `sort:
+  "relevance"` ranks subject and whole-phrase matches above the newest. `query`
+  also takes the Teams search box operators `is:Messages`, `from:`, `in:`,
+  `after:` and `before:` (dates in UTC; `before:` excludes its own day); any other
+  `word:value` is refused — quote it to search for the text. Each hit has a
+  `webUrl` that opens it in Teams. `source` says which path answered:
   - `"substrate"` (the default, `mode: "auto"`) — Teams' own search through
     [Microsoft Substrate](#substrate-search): matched the way the Teams search
     box matches (words ANDed with stemming, so `deploy` also finds
     "deployed"; `"quoted phrases"`; `OR`), across all of your conversations
-    rather than the most recent ones. `conversation` and `since` are sent to
-    Substrate itself; `from` is applied to what it returns, 50 results a page,
+    rather than the most recent ones, and all of your history unless `since` is
+    given. `conversation` and `since` are sent to
+    Substrate itself; `from` and `before:` are applied to what it returns, 50 results a page,
     up to 10 pages. Its text is Substrate's plain-text preview of the message
     (at most ~255 characters), so every hit is marked `excerpt: true`, and its
     hits carry no `fromMe` (Substrate does not say who you are on a hit).
     `substrate` reports the pages read and how many results the filters
     dropped. A conversation missing from your listing is named by its id.
-  - `"scan"` — when Substrate is unavailable or fails (`fallback_reason` says
-    why), or with `mode: "scan"`. Every word of `query` must appear (any
-    order, ignoring case; `"quoted words"` match as a phrase); the
+  - `"scan"` — when Substrate is unavailable or fails (`fallback` says why,
+    how to fix it and what was covered), or with `mode: "scan"`. `warnings`
+    list what the scan left out. Every word of `query`, or another form of it
+    (`reviews` finds `review`), must appear in the text, subject, links,
+    attachment names, or the channel and team name (any order, ignoring case; `"quoted words"` match as a phrase); the
     `max_conversations` (default 100, max 500) most recently active
-    conversations with activity since the cutoff are read back to it, four at
+    conversations with activity since the cutoff (default 30 days ago) are read back to it, four at
     a time, and `scan` reports how many were read, how many the window or the
     cap left out, and any read only partly (1,000 messages each). Live, 100
     conversations took about 15 seconds — narrow with `conversation` or
