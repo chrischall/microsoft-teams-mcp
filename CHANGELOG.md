@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.19.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.18.0...v0.19.0) (2026-12-18)
+
+
+### Features
+
+* clearer message search, visible paragraph gaps, and renewable confirmations ([#188](https://github.com/chrischall/microsoft-teams-mcp/issues/188)) ([a9a1313](https://github.com/chrischall/microsoft-teams-mcp/commit/a9a131327bd9931faa80c116173d45e08c2c9f8c))
+
+
+### Bug Fixes
+
+* **search:** always report substrate.since, null when all history was searched ([#191](https://github.com/chrischall/microsoft-teams-mcp/issues/191)) ([f0dd8aa](https://github.com/chrischall/microsoft-teams-mcp/commit/f0dd8aa77c562bad327bb6b5b552aca993a974ff))
+
 ## [0.18.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.17.0...v0.18.0) (2026-12-15)
 
 
