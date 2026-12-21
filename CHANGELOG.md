@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.1](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.19.0...v0.19.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **deps:** bump the production-dependencies group with 3 updates ([#194](https://github.com/chrischall/microsoft-teams-mcp/issues/194)) ([d478d34](https://github.com/chrischall/microsoft-teams-mcp/commit/d478d3429269f9561ae3bb5ef34525ab282cabb7))
+
 ## [0.19.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.18.0...v0.19.0) (2026-12-18)
 
 
