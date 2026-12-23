@@ -413,7 +413,8 @@ Everything is optional — by default the token is captured from your browser.
   `limit` (default 50, max 500).
 - `teams_list_messages` — read any chat or channel by id or name,
   oldest first. Every message carries `webUrl`
-  (`https://teams.microsoft.com/l/message/<conversationId>/<messageId>`) and a
+  (`https://teams.microsoft.com/l/message/<conversationId>/<messageId>?…`; copy it
+  whole, as Teams needs the query to open the message) and a
   thread reply `replyToId`; a pasted message link (with or without its
   `?context=…`) is accepted as `conversation` and the result adds
   `linked_message_id`. `kind` (`oneOnOne`, `group`, `channel`, `meeting`) narrows

@@ -102,11 +102,6 @@ export function matchesQuery(text: string, query: string): boolean {
   return matchesGroups(queryGroups(query), text);
 }
 
-/** The link to a hit; a thread reply's also names its root, so Teams opens the thread. */
-function hitUrl(conversationId: string, id: string, root: string | undefined): string {
-  return messageWebUrl(conversationId, id) + (root !== undefined && root !== id ? `?parentMessageId=${root}` : '');
-}
-
 /** Everything a scan matches of a message itself: its text, subject, links and attachment names. */
 function ownText(m: NormalisedMessage): string {
   return [m.subject, m.text, ...(m.links ?? []).flatMap((l) => [l.text, l.href]), ...m.attachments.files.map((f) => f.name)]
@@ -139,7 +134,7 @@ interface Hit {
 
 function hitMessage(m: NormalisedMessage, conversationId: string): HitMessage {
   const { attachments: _a, reactions: _r, deleted: _d, ...rest } = m;
-  return { ...rest, webUrl: hitUrl(conversationId, m.id, m.replyTo) };
+  return { ...rest, webUrl: messageWebUrl(conversationId, m.id, m.replyTo) };
 }
 
 /** A hit's conversation: its id and its name — title, kind, team, and an untitled chat's participants. */
@@ -432,7 +427,7 @@ async function substrateSearch(
       excerpt: true as const,
       ...(hit.subject !== undefined ? { subject: hit.subject } : {}),
       ...(hit.replyTo !== undefined ? { replyTo: hit.replyTo } : {}),
-      ...(hit.messageId !== undefined ? { webUrl: hitUrl(hit.conversationId, hit.messageId, hit.replyTo) } : {}),
+      ...(hit.messageId !== undefined ? { webUrl: messageWebUrl(hit.conversationId, hit.messageId, hit.replyTo) } : {}),
     },
   }));
 

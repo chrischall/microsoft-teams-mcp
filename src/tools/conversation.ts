@@ -344,7 +344,10 @@ function shownMessages(
   me: string,
   { timeZone, includeDeleted }: Pick<ReadOptions, 'timeZone' | 'includeDeleted'>,
 ): { messages: NormalisedMessage[]; hidden: number } {
-  const all = raws.map((m) => ({ ...normaliseMessage(m, me, { timeZone }), webUrl: messageWebUrl(conversationId, m.id) }));
+  const all = raws.map((raw) => {
+    const m = normaliseMessage(raw, me, { timeZone });
+    return { ...m, webUrl: messageWebUrl(conversationId, m.id, m.replyTo) };
+  });
   if (includeDeleted) return { messages: all, hidden: 0 };
   const messages = all.filter((m) => !(m.deleted === true && m.text === ''));
   return { messages, hidden: all.length - messages.length };
@@ -544,7 +547,7 @@ export function registerConversationTools(
         'Read the messages of any chat or channel the signed-in user is in, by id (from ' +
         'teams_list_conversations / teams_list_channels) or by name, without opening it in ' +
         'Teams. "48:notes" (or the name "notes" / "self") is the user\'s own notes self-chat. Messages come oldest first, each with id, time (UTC, ISO 8601), sender, fromMe, ' +
-        'webUrl (https://teams.microsoft.com/l/message/<conversationId>/<messageId>; a pasted link of that form, with or ' +
+        'webUrl (https://teams.microsoft.com/l/message/<conversationId>/<messageId>?…; to share it, copy it whole — without its query Teams opens the wrong place; a pasted link of that form, with or ' +
         'without its ?context, is also accepted as conversation, and the result then says linked_message_id), ' +
         'replyToId (the post a thread reply answers), ' +
         'text (never truncated; table cells separated by " | "; lists numbered or bulleted), subject, edited/deleted flags and attachments; ' +

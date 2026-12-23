@@ -133,7 +133,7 @@ export interface NormalisedMessage {
   deleted?: true;
   /** UTC, ISO 8601: when the message was deleted, where Teams says. */
   deletedAt?: string;
-  /** Link to the message in Teams (`https://teams.microsoft.com/l/message/<conversationId>/<messageId>`); set by the reads. */
+  /** Link to the message in Teams (`https://teams.microsoft.com/l/message/<conversationId>/<messageId>?…`); set by the reads. */
   webUrl?: string;
   attachments: { files: FileAttachment[]; images: ImageAttachment[] };
   /** Reactions with at least one reactor; absent when there are none. */
