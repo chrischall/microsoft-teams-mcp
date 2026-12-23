@@ -31,7 +31,8 @@ async function read(chatsvc: ReturnType<typeof fakeChatsvc>, args: Record<string
 describe('message links', () => {
   it('builds and parses a link, with context variants', () => {
     const url = messageWebUrl(GROUP, '1760000000000');
-    expect(url).toBe('https://teams.microsoft.com/l/message/19%3Agroup0001%40thread.v2/1760000000000');
+    // Without the chat context Teams ignores the link and shows whichever chat was last open (seen live 2026-12-23).
+    expect(url).toBe('https://teams.microsoft.com/l/message/19%3Agroup0001%40thread.v2/1760000000000?context=%7B%22contextType%22%3A%22chat%22%7D');
     expect(parseMessageLink(url)).toEqual({ conversation: GROUP, messageId: '1760000000000' });
     expect(
       parseMessageLink(`https://teams.microsoft.com/l/message/${GROUP}/1760000000000?tenantId=x&context=%7B%22contextType%22%3A%22chat%22%7D`),
@@ -42,6 +43,18 @@ describe('message links', () => {
     expect(parseMessageLink(`https://teams.cloud.microsoft.com/l/message/${GROUP}/1760000000000`)).toBeUndefined();
   });
 
+  it('gives every kind of chat the chat context, and a channel message its thread root instead', () => {
+    const chat = '?context=%7B%22contextType%22%3A%22chat%22%7D';
+    for (const id of ['19:meeting_abc@thread.v2', '19:a_b@unq.gbl.spaces', '48:notes']) {
+      expect(messageWebUrl(id, '2')).toBe(`https://teams.microsoft.com/l/message/${encodeURIComponent(id)}/2${chat}`);
+    }
+    const base = `https://teams.microsoft.com/l/message/${encodeURIComponent(CHAN_A)}/2`;
+    // A root post names itself, as Teams' own "Copy link" does; a reply names its root.
+    expect(messageWebUrl(CHAN_A, '2')).toBe(`${base}?parentMessageId=2`);
+    expect(messageWebUrl(CHAN_A, '2', '1')).toBe(`${base}?parentMessageId=1`);
+    expect(parseMessageLink(messageWebUrl(CHAN_A, '2', '1'))).toEqual({ conversation: CHAN_A, messageId: '2' });
+  });
+
   it('every message carries webUrl; a channel reply carries replyToId', async () => {
     const root = T0;
     const chatsvc = fakeChatsvc([rawConv(CHAN_A, { topic: 'General', spaceId: TEAM_A }), rawConv(TEAM_A, { topic: 'Alpha Team' })], {
@@ -49,7 +62,7 @@ describe('message links', () => {
     });
     const { data } = await read(chatsvc, { conversation: CHAN_A });
     const msgs = data!.messages as { id: string; webUrl: string; replyToId?: string }[];
-    expect(msgs.map((m) => m.webUrl)).toEqual(msgs.map((m) => messageWebUrl(CHAN_A, m.id)));
+    expect(msgs.map((m) => m.webUrl)).toEqual(msgs.map((m) => messageWebUrl(CHAN_A, m.id, String(root))));
     expect(msgs[1].replyToId).toBe(String(root));
     expect(msgs[0].replyToId).toBeUndefined();
   });
@@ -58,7 +71,7 @@ describe('message links', () => {
     const chatsvc = fakeChatsvc([rawConv(GROUP, { topic: 'Project Falcon' })], {
       getMessages: messagesFrom([rawMsg(T0, { text: 'hi' })]),
     });
-    const { data } = await read(chatsvc, { conversation: messageWebUrl(GROUP, String(T0)) + '?context=%7B%7D' });
+    const { data } = await read(chatsvc, { conversation: messageWebUrl(GROUP, String(T0)) });
     expect(data?.conversation).toMatchObject({ id: GROUP });
     expect(data?.linked_message_id).toBe(String(T0));
   });

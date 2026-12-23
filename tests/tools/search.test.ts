@@ -441,7 +441,7 @@ describe('teams_search_messages via Substrate', () => {
         excerpt: true,
         subject: 'Release',
         replyTo: String(NOW - 4 * DAY),
-        webUrl: `${messageWebUrl(CHANNEL, String(NOW - 3 * DAY))}?parentMessageId=${NOW - 4 * DAY}`,
+        webUrl: messageWebUrl(CHANNEL, String(NOW - 3 * DAY), String(NOW - 4 * DAY)),
       },
     });
     expect(data?.substrate).toMatchObject({ pages_read: 1, results_read: 2 });
@@ -645,7 +645,7 @@ describe('teams_search_messages: what a scan matches and says', () => {
     pinClock(NOW);
     const { data } = await call(chatsvcWith(), { query: 'channel deploy reply' });
     const url = (data?.hits as { message: { webUrl: string } }[])[0].message.webUrl;
-    expect(url).toBe(`${messageWebUrl(CHANNEL, String(NOW - 3 * DAY))}?parentMessageId=${NOW - 4 * DAY}`);
+    expect(url).toBe(messageWebUrl(CHANNEL, String(NOW - 3 * DAY), String(NOW - 4 * DAY)));
     expect(parseMessageLink(url)).toEqual({ conversation: CHANNEL, messageId: String(NOW - 3 * DAY) });
   });
 
