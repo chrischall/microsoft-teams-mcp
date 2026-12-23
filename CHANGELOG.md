@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.2](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.19.1...v0.19.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** bump @chrischall/mcp-utils to 3.17.1 ([#197](https://github.com/chrischall/microsoft-teams-mcp/issues/197)) ([ba01a74](https://github.com/chrischall/microsoft-teams-mcp/commit/ba01a74bba3d265940f6950a44bc18008ca551b3))
+* **read:** message links open the right message in Teams ([#199](https://github.com/chrischall/microsoft-teams-mcp/issues/199)) ([52b1bcd](https://github.com/chrischall/microsoft-teams-mcp/commit/52b1bcdd235fccddcf2e9b4cccaf4b3d2d77af17))
+
 ## [0.19.1](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.19.0...v0.19.1) (2026-12-21)
 
 
