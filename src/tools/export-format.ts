@@ -57,7 +57,10 @@ const linkTarget = (path: string): string => path.replace(/[ ()]/g, (c) => encod
 function attachmentsLine(m: ExportMessage): string | undefined {
   const { files, images } = m.attachments;
   if (files.length === 0 && images.length === 0) return undefined;
-  const fileNames = files.map((f) => (f.path !== undefined ? `[${f.name}](${linkTarget(f.path)})` : f.name));
+  const fileNames = files.map((f) => {
+    if (f.path !== undefined) return `[${f.name}](${linkTarget(f.path)})`;
+    return f.preview_path !== undefined ? `${f.name} ([Teams preview only](${linkTarget(f.preview_path)}))` : f.name;
+  });
   const saved = images.filter((i) => i.path !== undefined).map((i, n) => `[image ${n + 1}](${linkTarget(i.path!)})`);
   const imagePart = saved.length > 0 ? `images: ${saved.join(', ')}` : `${images.length} image(s)`;
   const parts = [...(files.length > 0 ? [`files: ${fileNames.join(', ')}`] : []), ...(images.length > 0 ? [imagePart] : [])];

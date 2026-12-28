@@ -154,6 +154,7 @@ describe('manifest tool roster', () => {
       'teams_list_channels',
       'teams_list_conversations',
       'teams_list_messages',
+      'teams_list_recordings',
       'teams_list_unread_messages',
       'teams_mark_read',
       'teams_react',

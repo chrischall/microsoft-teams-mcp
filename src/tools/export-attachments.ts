@@ -10,7 +10,9 @@
  * `chatsvc.fetchImage` (which vets the host before the bearer goes anywhere), a
  * shared file through `sharepoint.downloadFile` capped at the same 25 MB, and a
  * shared file that cannot be fetched is explained with the same
- * {@link degradeHint}. One attachment failing never fails the export; at most
+ * {@link degradeHint}. An image SharePoint refuses is saved as the preview Teams
+ * shows of it (`preview.ts`), named and listed as one, apart from the originals
+ * and from what was not saved. One attachment failing never fails the export; at most
  * {@link ATTACHMENT_CONCURRENCY} downloads run at once.
  */
 import { currentCallSignal, mapWithConcurrency, throwIfCancelled } from '@chrischall/mcp-utils';
@@ -20,6 +22,7 @@ import type { FileAttachment, ImageAttachment, NormalisedMessage } from '../mode
 import type { SharePointClient } from '../sharepoint.js';
 import { degradeHint, hostOf, imageExt, MAX_FILE_BYTES } from './attachment.js';
 import { wrapApiError } from './errors.js';
+import { previewFileName, previewOfRefused, previewSize } from './preview.js';
 
 /** Downloads in flight at once. */
 export const ATTACHMENT_CONCURRENCY = 4;
@@ -31,6 +34,10 @@ export interface ExportedAttachmentFields {
   bytes?: number;
   mimeType?: string;
   skipped?: string;
+  /** Set when only the Teams preview of a refused image was saved: at `preview_path`, never `path`. */
+  content_source?: 'preview';
+  preview_path?: string;
+  original_unavailable?: string;
 }
 
 export type ExportedFile = FileAttachment & ExportedAttachmentFields;
@@ -59,11 +66,27 @@ export interface UnsavedAttachment {
   reason: string;
 }
 
+/** A refused image saved as its Teams preview. */
+export interface PreviewAttachment {
+  conversation: string;
+  message_id: string;
+  /** The shared file's name, which teams_get_attachment takes as `ref`. */
+  ref: string;
+  /** Where the preview was written, relative to the export root. */
+  name: string;
+  bytes: number;
+  width?: number;
+  height?: number;
+  /** Why the original was refused. */
+  reason: string;
+}
+
 export interface AttachmentOutcome {
   messages: ExportMessage[];
   written: WrittenAttachment[];
   skipped: number;
   unsaved: UnsavedAttachment[];
+  previews: PreviewAttachment[];
 }
 
 /** Why a fetch failed, in one line: the error and its hint. */
@@ -109,6 +132,7 @@ export async function exportAttachments(
   }
 
   const written: WrittenAttachment[] = [];
+  const previews: PreviewAttachment[] = [];
   let skipped = 0;
   await mapWithConcurrency(jobs, ATTACHMENT_CONCURRENCY, async (job) => {
     throwIfCancelled();
@@ -136,8 +160,34 @@ export async function exportAttachments(
           ({ mimeType, data } = await deps.sharepoint.downloadFile(url, MAX_FILE_BYTES));
         } catch (err) {
           if (currentCallSignal()?.aborted) throw err;
-          target.skipped = degradeHint(err, hostOf(url));
-          skipped++;
+          const refused = degradeHint(err, hostOf(url));
+          const shown = await previewOfRefused(deps.chatsvc, job.file, err, MAX_FILE_BYTES);
+          if (shown === undefined || 'error' in shown) {
+            target.skipped = shown === undefined ? refused : `${refused} Its Teams preview could not be saved: ${shown.error}`;
+            skipped++;
+            return;
+          }
+          const saved = await sink.addFile(
+            pathFor(job.message.id, previewFileName(job.file.name, imageExt(shown.mimeType))),
+            shown.data,
+            shown.mimeType,
+          );
+          Object.assign(target, {
+            content_source: 'preview',
+            preview_path: saved.name,
+            bytes: saved.bytes,
+            mimeType: shown.mimeType,
+            original_unavailable: refused,
+          } satisfies ExportedAttachmentFields);
+          previews.push({
+            conversation: conversationId,
+            message_id: job.message.id,
+            ref: job.file.name,
+            name: saved.name,
+            bytes: saved.bytes,
+            ...previewSize(shown.preview),
+            reason: refused,
+          });
           return;
         }
         name = job.file.name;
@@ -166,5 +216,5 @@ export async function exportAttachments(
       reason: reasonSkipped,
     });
   }
-  return { messages: out, written, skipped, unsaved };
+  return { messages: out, written, skipped, unsaved, previews };
 }

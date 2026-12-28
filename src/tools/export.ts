@@ -83,7 +83,7 @@ import {
   type ExportFormat,
   type ExportHeader,
 } from './export-format.js';
-import { exportAttachments, type ExportMessage, type UnsavedAttachment, type WrittenAttachment } from './export-attachments.js';
+import { exportAttachments, type ExportMessage, type PreviewAttachment, type UnsavedAttachment, type WrittenAttachment } from './export-attachments.js';
 import { takePage, type FromPosition } from './from.js';
 import { conversationName, enrichTitles } from './titles.js';
 import { resolveTimeZone, tzArg } from './timezone.js';
@@ -113,7 +113,7 @@ export const RATE_LIMIT_RETRY_MS = [2_000, 4_000, 8_000] as const;
 const RESULT_FILES_CAP = 50;
 /** Errors listed in the result; the manifest file lists them all. */
 const RESULT_ERRORS_CAP = 20;
-/** Unsaved attachments listed in the result (the manifest holds them all). */
+/** Unsaved attachments, and previews saved in place of a refused image, listed in the result (the manifest holds them all). */
 const RESULT_UNSAVED_CAP = 100;
 
 export const EXPORT_KINDS = ['chat', 'channel', 'meeting'] as const;
@@ -435,6 +435,7 @@ async function runExport(
   const errors: ExportError[] = [];
   const attachmentsWritten: WrittenAttachment[] = [];
   const attachmentsUnsaved: UnsavedAttachment[] = [];
+  const attachmentsPreviews: PreviewAttachment[] = [];
   let newestMessage: { time: string; message_id: string } | undefined;
   let attachmentsSkipped = 0;
   let written = 0;
@@ -539,6 +540,7 @@ async function runExport(
         attachmentsWritten.push(...got.written);
         attachmentsSkipped += got.skipped;
         attachmentsUnsaved.push(...got.unsaved);
+        attachmentsPreviews.push(...got.previews);
       }
       const { participants: _named, ...named } = conversationName(titled);
       const conversation: ExportConversation = {
@@ -580,6 +582,7 @@ async function runExport(
     conversations: files.length,
     messages: written,
     attachments: attachmentsWritten.length,
+    attachments_previews: attachmentsPreviews.length,
     attachments_skipped: attachmentsSkipped,
   };
   const span = oldest !== undefined && newest !== undefined ? { oldest, newest } : undefined;
@@ -623,6 +626,7 @@ async function runExport(
         ...(span !== undefined ? { span } : {}),
         ...(newestMessage !== undefined ? { newest: newestMessage } : {}),
         has_more: hasMore,
+        ...(attachmentsPreviews.length > 0 ? { attachments_previews: attachmentsPreviews } : {}),
         ...(attachmentsUnsaved.length > 0 ? { attachments_unsaved: attachmentsUnsaved } : {}),
         ...(errors.length > 0 ? { errors } : {}),
       },
@@ -647,6 +651,8 @@ async function runExport(
     ...(span !== undefined ? { span } : {}),
     // Where to start the next sync from: pass newest.time as `after`, or newest.message_id as `after_message_id`.
     ...(newestMessage !== undefined ? { newest: newestMessage } : {}),
+    ...(attachmentsPreviews.length > 0 ? { attachments_previews: attachmentsPreviews.slice(0, RESULT_UNSAVED_CAP) } : {}),
+    ...(attachmentsPreviews.length > RESULT_UNSAVED_CAP ? { attachments_previews_truncated: attachmentsPreviews.length - RESULT_UNSAVED_CAP } : {}),
     ...(attachmentsUnsaved.length > 0 ? { attachments_unsaved: attachmentsUnsaved.slice(0, RESULT_UNSAVED_CAP) } : {}),
     ...(attachmentsUnsaved.length > RESULT_UNSAVED_CAP ? { attachments_unsaved_truncated: attachmentsUnsaved.length - RESULT_UNSAVED_CAP } : {}),
     has_more: hasMore,
@@ -677,7 +683,8 @@ export function registerExportTools(
         'install, a signed download link to a zip that expires, url_expires_at), each file\'s size and record ' +
         'count, counts, the time span, newest ({ time, message_id }: pass it as after / after_message_id next ' +
         'time so a sync never re-exports its last message), attachments_unsaved (every attachment named but not ' +
-        'saved, with why), errors (each with the conversation id and title and a retryable flag), and has_more / cursor. One file per conversation, named after it ' +
+        'saved, with why), attachments_previews (images whose original was refused, saved only as the preview Teams ' +
+        'shows), errors (each with the conversation id and title and a retryable flag), and has_more / cursor. One file per conversation, named after it ' +
         '(an untitled group chat after its participants), plus a manifest; JSONL by default (a header record ' +
         'with the export\'s details and an untrusted-content note, then one record per message, oldest first, ' +
         'each with its conversation\'s id, kind, title, team and — for chats — participants), or format ' +
@@ -695,7 +702,9 @@ export function registerExportTools(
         'With attachments true, inline images and shared files (up to 25 MB) are saved under ' +
         'attachments/<conversation>/<message id>-<name> and each message\'s record lists them by that path ' +
         'relative to the export folder; one that cannot be fetched (a SharePoint file the account cannot ' +
-        'open, no token yet, too large) is listed as skipped with the reason, never failing the export. ' +
+        'open, no token yet, too large) is listed as skipped with the reason, never failing the export. An image ' +
+        'SharePoint refuses but Teams shows in the chat is saved as its Teams preview, "<name> (Teams preview)", and its record says ' +
+        'content_source: "preview" with preview_path instead of path. ' +
         'Every JSONL record carries senderMri (the sender\'s MRI).' +
         SENDER_EMAIL_DESCRIPTION +
         ' (jsonl only: refused with format "markdown", which shows no email).' +

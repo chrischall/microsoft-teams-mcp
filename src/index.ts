@@ -26,6 +26,7 @@ import { registerHealthcheckTool } from './tools/healthcheck.js';
 import { registerTokenStatusTool } from './tools/token-status.js';
 import { registerExportTools } from './tools/export.js';
 import { registerTranscriptTools } from './tools/transcript.js';
+import { registerRecordingsTools } from './tools/recordings.js';
 import { registerRecapTools } from './tools/recap.js';
 import { registerMeetingChatTools } from './tools/meeting-chat.js';
 import { registerUploadSlotTools } from './tools/upload-slots.js';
@@ -80,6 +81,7 @@ await runMcp({
     registerSearchTools,
     registerExportTools,
     registerTranscriptTools,
+    registerRecordingsTools,
     registerRecapTools,
     registerMeetingChatTools,
     registerProfileTools,

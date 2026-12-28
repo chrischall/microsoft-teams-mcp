@@ -879,3 +879,84 @@ describe('teams_get_attachment hands a large shared file over on disk', () => {
     expect(downloadFile).toHaveBeenCalledWith(FILE_URL, MAX_FILE_BYTES, { diskMaxBytes: DEFAULT_HOSTED_MAX_DOWNLOAD_BYTES });
   });
 });
+
+describe('a shared image SharePoint refuses, with a Teams preview', () => {
+  const SHOT = 'Screenshot at 12.36.04\u202fPM.png';
+  const PREVIEW_REF = '0-wus-d10-0123456789abcdef0123456789abcdef';
+  const PREVIEW = `https://in-api.asm.skype.com/v1/objects/${PREVIEW_REF}/views`;
+  const REFUSED = new McpToolError('Refused (403).', { status: 403, kind: 'http' });
+
+  function shared(over: Record<string, unknown> = {}): RawMessage {
+    const file = {
+      fileName: SHOT,
+      fileType: 'png',
+      openUrl: 'https://example-my.sharepoint.com/:i:/g/shot',
+      objectUrl: 'https://example-my.sharepoint.com/personal/x/shot.png',
+      filePreview: { previewUrl: `${PREVIEW}/imgo`, previewWidth: 3008, previewHeight: 1652 },
+      ...over,
+    };
+    return { ...rawMsg(TARGET, { text: 'see' }), properties: { files: JSON.stringify([file]) } };
+  }
+  const get = (chatsvc: ChatServiceClient, download: unknown, args: Record<string, unknown> = {}, ref = SHOT) =>
+    call(chatsvc, { conversation: GROUP, message_id: String(TARGET), ref, ...args }, fakeSharepoint(download as SharePointClient['downloadFile']));
+  const lastText = (r: { content?: unknown[] }) => JSON.parse((r.content!.at(-1) as { text: string }).text) as Record<string, any>;
+
+  it('returns the full-size preview, labelled as one, with why the original was refused', async () => {
+    const chatsvc = chatsvcWith([shared()]);
+    const result = await get(chatsvc, vi.fn().mockRejectedValue(REFUSED));
+    expect(chatsvc.fetchImage).toHaveBeenCalledTimes(1);
+    expect(chatsvc.fetchImage).toHaveBeenCalledWith(`${PREVIEW}/imgpsh_fullsize`, MAX_FILE_BYTES);
+    expect((result.content as Block[])[0]).toEqual({ type: 'image', data: PNG_BYTES.toString('base64'), mimeType: 'image/png' });
+    expect(lastText(result)).toMatchObject({
+      name: SHOT,
+      content_available: false,
+      content_source: 'preview',
+      width: 3008,
+      height: 1652,
+      original_unavailable: expect.stringMatching(/cannot open this file on example-my\.sharepoint\.com/),
+      message_id: String(TARGET),
+    });
+  });
+
+  it('saves it under a name that says it is a preview', async () => {
+    const out = lastText(await get(chatsvcWith([shared()]), vi.fn().mockRejectedValue(REFUSED), { save: true }));
+    expect(out.path).toMatch(/PM \(Teams preview\)\.png$/);
+    expect(readFileSync(out.path)).toEqual(PNG_BYTES);
+  });
+
+  it('asks for no preview when the original downloads', async () => {
+    const chatsvc = chatsvcWith([shared()]);
+    const result = await get(chatsvc, vi.fn().mockResolvedValue({ mimeType: 'image/png', data: PNG_BYTES, size: 8 }));
+    expect(chatsvc.fetchImage).not.toHaveBeenCalled();
+    expect(lastText(result)).toMatchObject({ content_available: true });
+    expect(lastText(result).content_source).toBeUndefined();
+  });
+
+  it.each([
+    ['the message carries none', { filePreview: null }],
+    ['it is on another host', { filePreview: { previewUrl: 'https://evil.example/v1/objects/x/views/imgo' } }],
+    ['the file is not an image', { fileType: 'pdf', fileName: 'Plan.pdf' }],
+  ])('keeps the details and link when %s', async (_why, over) => {
+    const chatsvc = chatsvcWith([shared(over)]);
+    const out = parseToolResult(await get(chatsvc, vi.fn().mockRejectedValue(REFUSED), {}, (over as { fileName?: string }).fileName)) as Record<string, any>;
+    expect(chatsvc.fetchImage).not.toHaveBeenCalled();
+    expect(out).toMatchObject({ content_available: false, hint: expect.stringMatching(/cannot open this file/) });
+    expect(out.content_source).toBeUndefined();
+  });
+
+  it('uses the preview only when access is refused, not for another failure', async () => {
+    const chatsvc = chatsvcWith([shared()]);
+    const out = parseToolResult(await get(chatsvc, vi.fn().mockRejectedValue(new Error('no token')))) as Record<string, any>;
+    expect(chatsvc.fetchImage).not.toHaveBeenCalled();
+    expect(out.content_available).toBe(false);
+  });
+
+  it.each([
+    ['fails', vi.fn().mockRejectedValue(new McpToolError('Teams answered 404.', { status: 404 })), /404/],
+    ['is not an image', vi.fn().mockResolvedValue({ mimeType: 'text/html', data: Buffer.from('x') }), /text\/html/],
+  ])('keeps the details and link, saying so, when the preview %s', async (_why, fetchImage, why) => {
+    const out = parseToolResult(await get(chatsvcWith([shared()], { fetchImage }), vi.fn().mockRejectedValue(REFUSED))) as Record<string, any>;
+    expect(out).toMatchObject({ content_available: false, hint: expect.stringMatching(/cannot open this file/) });
+    expect(out.preview_error).toMatch(why);
+  });
+});

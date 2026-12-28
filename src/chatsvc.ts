@@ -831,14 +831,15 @@ export class ChatServiceClient {
   }
 
   /**
-   * Download an inline image (`<img src>` in a message body).
+   * Download an inline image (`<img src>` in a message body), or the preview
+   * of a shared image file (`FileAttachment.preview`).
    *
    * The URL comes out of message content — i.e. it is attacker-influenced —
    * so it is checked BEFORE a token is even resolved: https only, and a host
    * under `.asm.skype.com`. Anything else would hand the user's bearer to
    * whoever wrote the message.
    */
-  async fetchImage(url: string): Promise<{ mimeType: string; data: Buffer }> {
+  async fetchImage(url: string, maxBytes = MAX_IMAGE_BYTES): Promise<{ mimeType: string; data: Buffer }> {
     this.#requireConfigured();
     let target: URL;
     try {
@@ -854,12 +855,12 @@ export class ChatServiceClient {
       });
     }
     try {
-      return await this.#getImage(target);
+      return await this.#getImage(target, maxBytes);
     } catch (e) {
       if (errorKindOf(e) !== 'transport') throw e;
       const viaGateway = new URL(target.pathname + target.search, `https://${IMAGE_GATEWAY_HOST}`);
       try {
-        return await this.#getImage(viaGateway);
+        return await this.#getImage(viaGateway, maxBytes);
       } catch (e2) {
         if (errorKindOf(e2) !== 'transport') throw e2;
         throw new McpToolError(
@@ -904,8 +905,8 @@ export class ChatServiceClient {
     return text;
   }
 
-  async #getImage(target: URL): Promise<{ mimeType: string; data: Buffer }> {
-    const { status, headers, body } = await this.#send(target.toString(), 'bytes', MAX_IMAGE_BYTES);
+  async #getImage(target: URL, maxBytes: number): Promise<{ mimeType: string; data: Buffer }> {
+    const { status, headers, body } = await this.#send(target.toString(), 'bytes', maxBytes);
     this.#checkStatus(status);
     const mimeType = (headers.get('content-type') ?? 'application/octet-stream').split(';')[0].trim();
     return { mimeType, data: Buffer.from(body as Uint8Array) };

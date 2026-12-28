@@ -690,6 +690,48 @@ describe('teams_export_messages attachments', () => {
     );
   });
 
+  it('saves the Teams preview of an image SharePoint refuses, apart from the unsaved', async () => {
+    const forbidden = new McpToolError('SharePoint returned HTTP 403.', { status: 403, kind: 'http' });
+    const shot = {
+      fileName: 'Shot.png',
+      fileType: 'png',
+      objectUrl: 'https://example.sharepoint.com/Shot.png',
+      filePreview: { previewUrl: imageUrl(7), previewWidth: 30, previewHeight: 20 },
+    };
+    const chatsvc = attChatsvc([withAttachments(T0, [], [shot, PLAN])]);
+    for (const format of ['jsonl', 'markdown']) {
+      const out = payload(
+        (await call(chatsvc, { conversations: ATT, attachments: true, format }, noSleep, fakeSharepoint(vi.fn().mockRejectedValue(forbidden)))).data!,
+      );
+      const name = `attachments/${short(ATT)}/${T0}-Shot (Teams preview).png`;
+      expect(out.counts).toMatchObject({ attachments: 0, attachments_previews: 1, attachments_skipped: 1 });
+      expect(out.attachments_unsaved.map((a: any) => a.name)).toEqual(['Plan.docx']);
+      expect(out.attachments_previews).toEqual([
+        {
+          conversation: ATT,
+          message_id: String(T0),
+          ref: 'Shot.png',
+          name,
+          bytes: PNG.length,
+          width: 30,
+          height: 20,
+          reason: expect.stringMatching(/cannot open this file/),
+        },
+      ]);
+      expect(readFileSync(join(out.location, name))).toEqual(PNG);
+      const manifest = JSON.parse(readFileSync(join(out.location, 'manifest.json'), 'utf8'));
+      expect(manifest.attachments_previews).toEqual(out.attachments_previews);
+      if (format === 'markdown') {
+        expect(readFileSync(out.files[0].path, 'utf8')).toMatch(/Shot\.png \(\[Teams preview only\]\(attachments/);
+      } else {
+        const file = lines(out.files[0].path)[1].attachments.files[0];
+        expect(file).toMatchObject({ content_source: 'preview', preview_path: name, original_unavailable: expect.any(String) });
+        // Never where an original would be.
+        expect(file.path).toBeUndefined();
+      }
+    }
+  });
+
   it('omits attachments_unsaved when everything was saved', async () => {
     const out = payload((await call(attChatsvc(), { conversations: ATT, attachments: true }, noSleep, fakeSharepoint(okDownload()))).data!);
     expect(out.attachments_unsaved).toBeUndefined();

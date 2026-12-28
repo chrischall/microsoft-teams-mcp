@@ -10,18 +10,20 @@
  *
  * The chat is read newest first (up to {@link MAX_SCAN} messages) for its
  * recordings; the newest transcribed one is returned unless `recording_id`
- * names another. With `save` the WebVTT and a readable `.txt` are written
- * through mcp-utils' export sink — a folder on a local install, a signed link
- * to a zip on a hosted one — and only where they went comes back.
+ * names another — one older than that is fetched by its id.
+ * With `save` the WebVTT and a readable `.txt` are written through
+ * mcp-utils' export sink — a folder on a local install, a signed link to a zip
+ * on a hosted one — and only where they went comes back.
  */
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { McpToolError, currentCallSignal, errorStatusOf, toolAnnotations } from '@chrischall/mcp-utils';
 import { openExportSink, sanitizeExportFileName } from '@chrischall/mcp-utils/export';
-import type { RawMessage } from '../chatsvc.js';
+import type { ChatServiceClient, RawMessage } from '../chatsvc.js';
 import type { TeamsDeps } from '../deps.js';
 import { listRecordings, parseRecording, parseVtt, renderTranscriptText, transcriptSpeakers, type Recording } from '../transcript.js';
 import { AmbiguousConversationError, ambiguousResult, resolveListed } from './conversation.js';
+import { isUnreachable } from './confirm.js';
 import { wrapApiError } from './errors.js';
 import { workMeta } from './hints.js';
 import { OUTLOOK_CALENDAR_POINTER } from './meeting-chat.js';
@@ -76,7 +78,7 @@ export function registerTranscriptTools(server: McpServer, { chatsvc }: Pick<Tea
           .string()
           .min(1)
           .optional()
-          .describe('A recording_id from a previous result (recording or other_recordings). Default: the newest.'),
+          .describe('A recording_id from a previous result (recording or other_recordings) or from teams_list_recordings. Default: the newest.'),
         format: z.enum(['text', 'vtt']).optional().describe('"text" (default, readable turns) or "vtt" (raw WebVTT).'),
         save: z
           .boolean()
@@ -98,6 +100,11 @@ export function registerTranscriptTools(server: McpServer, { chatsvc }: Pick<Tea
         const summary = await resolveListed(chatsvc, raw, me, conversation, 'read the transcript of');
         const messages = await chatsvc.getMessages(summary.id, { max: MAX_SCAN });
         const recordings = listRecordings(messages);
+        let older: Recording | undefined;
+        if (recording_id !== undefined && !messages.some((m) => m.id === recording_id)) {
+          older = await olderRecording(chatsvc, summary.id, recording_id);
+          if (older !== undefined && !recordings.some((r) => r.object_id === older?.object_id)) recordings.push(older);
+        }
         if (recordings.length === 0) {
           throw new McpToolError(`No meeting transcript was found in "${summary.title}".`, {
             hint:
@@ -109,7 +116,7 @@ export function registerTranscriptTools(server: McpServer, { chatsvc }: Pick<Tea
         let chosen: Recording | undefined = recordings[0];
         if (recording_id !== undefined) {
           // Any message of a recording names it: a chunk posts several as its status moves.
-          const objectId = recordingObjectOf(messages, recording_id);
+          const objectId = recordingObjectOf(messages, recording_id) ?? older?.object_id;
           chosen = recordings.find((r) => r.message_id === recording_id || r.object_id === objectId);
           if (chosen === undefined) {
             throw new McpToolError(`No transcribed recording ${recording_id} in "${summary.title}".`, {
@@ -207,6 +214,27 @@ function expiredError(chatTitle: string, r: Recording, others: ReturnType<typeof
       cause,
     },
   );
+}
+
+/**
+ * The transcribed recording message `id` further back than the scan reached
+ * (teams_list_recordings can name one), or undefined when the chat holds no such
+ * recording: an unknown id answers 404 or 403.
+ */
+async function olderRecording(
+  chatsvc: Pick<ChatServiceClient, 'getMessage'>,
+  conversationId: string,
+  id: string,
+): Promise<Recording | undefined> {
+  if (!/^\d+$/.test(id)) return undefined;
+  try {
+    const m = await chatsvc.getMessage(conversationId, id);
+    const r = m !== undefined ? parseRecording(m) : undefined;
+    return r?.has_transcript === true ? r : undefined;
+  } catch (err) {
+    if (isUnreachable(err)) return undefined;
+    throw err;
+  }
 }
 
 /** The object id of the recording message `id`, if it is one (any of a chunk's messages names it). */

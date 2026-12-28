@@ -15,7 +15,9 @@
  *   with a separate SharePoint token that every SharePoint host of the tenant
  *   accepts (see `sharepoint.ts`). A file the account cannot open — or one
  *   fetched before a token could be captured — comes back as metadata and its
- *   open link, degrading gracefully rather than failing the tool.
+ *   open link, degrading gracefully rather than failing the tool. For an image
+ *   SharePoint refuses the account, the preview Teams shows of it comes back
+ *   instead, labelled as one (`preview.ts`).
  *
  * `ref` is matched exactly, else ignoring case, else (a file) ignoring case and
  * extension, else ignoring differences in spacing (Unicode and zero-width
@@ -76,6 +78,7 @@ import { wrapApiError } from './errors.js';
 import { untrustedResult, UNTRUSTED_DESCRIPTION_SUFFIX } from './untrusted.js';
 import { nameConversations, type ConversationName } from './titles.js';
 import { workMeta } from './hints.js';
+import { previewFileName, previewOfRefused, previewSize, type PreviewResult } from './preview.js';
 import { EXPORT_OUTPUT_ENV, EXPORT_SERVER_NAME } from './export.js';
 import { EXPORT_DIRS_ENV, resolveDestDir } from './export-dest.js';
 
@@ -163,7 +166,10 @@ export function registerAttachmentTools(
         'with an error naming the size and the limit. ' +
         'The first download may need your Teams tab reloaded to capture a short-lived SharePoint token, which ' +
         'then serves every SharePoint host; a file your account cannot open, or one that could not be fetched, ' +
-        'comes back as metadata and its open link instead of failing. On a local install, a file on a SharePoint ' +
+        'comes back as metadata and its open link instead of failing. An image SharePoint refuses you but ' +
+        'Teams shows in the chat comes back as the preview Teams shows of it, with content_source: "preview", its width and height, ' +
+        'and original_unavailable (why the file was refused): never describe it as the original file. ' +
+        'On a local install, a file on a SharePoint ' +
         'host the browser has not signed in to yet opens its link in a browser tab — the default browser, or TEAMS_BROWSER — (once per host; the tab is left ' +
         'open) and the download is retried. The caption names the conversation beside ' +
         'its id: title (as teams_list_conversations names it — an untitled group chat by its participants, a 1:1 ' +
@@ -259,7 +265,7 @@ export function registerAttachmentTools(
           return { content: [...delivered.content, ...caption.content] };
         }
 
-        return downloadSharedFile(sharepoint, found.file, message, { conversation, message_id }, naming, save, convert, max_bytes, saveDir);
+        return await downloadSharedFile(chatsvc, sharepoint, found.file, message, { conversation, message_id }, naming, save, convert, max_bytes, saveDir);
       } catch (err) {
         throw wrapApiError(err, 'get the attachment');
       }
@@ -273,8 +279,10 @@ export function registerAttachmentTools(
  * 403, a transient error) must never fail the tool, so this swallows every
  * `downloadFile` error and returns today's metadata result with a hint saying
  * why. A file with no `url` at all (nothing to download) takes the same path.
+ * An image refused with a 403 comes back as its Teams preview when it has one.
  */
 async function downloadSharedFile(
+  chatsvc: Pick<TeamsDeps['chatsvc'], 'fetchImage'>,
   sharepoint: Pick<TeamsDeps['sharepoint'], 'downloadFile'>,
   file: FileAttachment,
   message: NormalisedMessage,
@@ -293,9 +301,9 @@ async function downloadSharedFile(
   // discarded): saved into the download folder locally, or turned into a
   // download link from the blob store when hosted.
   let fetched: Downloaded | DownloadedToDisk;
+  // A max_bytes under the read cap lowers both limits; it is never raised.
+  const cap = diskCap(maxBytes);
   try {
-    // A max_bytes under the read cap lowers both limits; it is never raised.
-    const cap = diskCap(maxBytes);
     fetched = await sharepoint.downloadFile(file.url, Math.min(MAX_FILE_BYTES, cap), { diskMaxBytes: cap });
   } catch (err) {
     // Refused for its size: a real, actionable error naming the size and the
@@ -303,7 +311,15 @@ async function downloadSharedFile(
     if (errorKindOf(err) === 'too_large') throw tooLargeFailure(err, file);
     // Graceful degrade: a file that could not be fetched comes back as metadata
     // and its link, never as a tool failure (see the docblock).
-    return untrustedResult({ ...file, content_available: false, hint: degradeHint(err, hostOf(file.url)) });
+    const hint = degradeHint(err, hostOf(file.url));
+    const shown = await previewOfRefused(chatsvc, file, err, Math.min(MAX_FILE_BYTES, cap));
+    if (shown !== undefined && 'preview' in shown) return previewResult(shown, file, hint, message, ids, naming, save, saveDir);
+    return untrustedResult({
+      ...file,
+      content_available: false,
+      hint,
+      ...(shown !== undefined ? { preview_error: shown.error } : {}),
+    });
   }
   if ('path' in fetched) return savedLargeFile(fetched, file, message, ids, naming, save, saveDir);
   const downloaded = fetched;
@@ -370,6 +386,38 @@ async function downloadSharedFile(
     block.type === 'resource' ? { ...block, resource: { ...block.resource, uri } } : block,
   );
   return { content: [...content, ...caption.content] };
+}
+
+/**
+ * A refused image's Teams preview, handed over like any image but never as the
+ * file: `content_available` stays false (that is about the file itself),
+ * `content_source` says what this is, and a saved copy is named as a preview.
+ */
+async function previewResult(
+  shown: Extract<PreviewResult, { preview: unknown }>,
+  file: FileAttachment,
+  originalUnavailable: string,
+  message: NormalisedMessage,
+  ids: MessageIds,
+  naming: Promise<ConversationNameFields>,
+  save: boolean,
+  saveDir?: string,
+): Promise<CallToolResult> {
+  const fileName = previewFileName(file.name, imageExt(shown.mimeType));
+  const delivered = await deliver(shown.data, fileName, shown.mimeType, save ? SAVE_ROUTE : {}, saveDir);
+  const caption = untrustedResult({
+    ...fileFields(file),
+    content_available: false,
+    content_source: 'preview',
+    about: 'This is the preview Teams shows of the image, not the original file, which could not be downloaded.',
+    original_unavailable: originalUnavailable,
+    ...previewSize(shown.preview),
+    mimeType: delivered.mimeType,
+    bytes: delivered.sizeBytes,
+    ...deliveryFields(delivered),
+    ...(await messageFields(message, ids, naming)),
+  });
+  return { content: [...delivered.content, ...caption.content] };
 }
 
 /**

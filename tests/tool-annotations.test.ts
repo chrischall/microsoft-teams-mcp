@@ -16,7 +16,7 @@ import { servedTools } from './served-tools.js';
  */
 describe('every tool declares what it does', () => {
   it('covers the full served surface (guards against a registrar being dropped)', async () => {
-    expect(await servedTools()).toHaveLength(27);
+    expect(await servedTools()).toHaveLength(28);
   });
 
   it('passes the fleet annotation rules (explicit booleans; every write declares destructiveHint; no destructive or non-idempotent read)', async () => {
