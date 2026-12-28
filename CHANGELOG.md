@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.20.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.19.2...v0.20.0) (2026-12-28)
+
+
+### Features
+
+* list new meeting recordings, and show the Teams preview of images SharePoint refuses ([#200](https://github.com/chrischall/microsoft-teams-mcp/issues/200)) ([c613bf2](https://github.com/chrischall/microsoft-teams-mcp/commit/c613bf2bc9b530f2324e5398668feef380175b02))
+
+
+### Bug Fixes
+
+* **deps:** bump @fetchproxy/server to 3.10.0 and fast-xml-parser to 5.12.2 ([#202](https://github.com/chrischall/microsoft-teams-mcp/issues/202)) ([dc0cd21](https://github.com/chrischall/microsoft-teams-mcp/commit/dc0cd213d9360d1e9d938fd13370404d7ef2b5b6))
+
 ## [0.19.2](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.19.1...v0.19.2) (2026-12-23)
 
 

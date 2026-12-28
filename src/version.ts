@@ -11,4 +11,4 @@
  */
 export const PACKAGE_NAME = 'microsoft-teams-mcp';
 
-export const VERSION = '0.19.2'; // x-release-please-version
+export const VERSION = '0.20.0'; // x-release-please-version
