@@ -24,6 +24,7 @@ import { registerHealthcheckTool } from '../src/tools/healthcheck.js';
 import { registerTokenStatusTool } from '../src/tools/token-status.js';
 import { registerExportTools } from '../src/tools/export.js';
 import { registerTranscriptTools } from '../src/tools/transcript.js';
+import { registerRecordingsTools } from '../src/tools/recordings.js';
 import { registerRecapTools } from '../src/tools/recap.js';
 import { registerMeetingChatTools } from '../src/tools/meeting-chat.js';
 import { registerUploadSlotTools } from '../src/tools/upload-slots.js';
@@ -67,6 +68,7 @@ export async function servedTools() {
     registerTokenStatusTool(server, deps);
     registerExportTools(server, deps);
     registerTranscriptTools(server, deps);
+    registerRecordingsTools(server, deps);
     registerRecapTools(server, deps);
     registerMeetingChatTools(server, deps);
     registerProfileTools(server, deps);

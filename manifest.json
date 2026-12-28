@@ -322,6 +322,10 @@
       "description": "Get a recorded meeting's transcript from its meeting chat, even when transcript download is disabled"
     },
     {
+      "name": "teams_list_recordings",
+      "description": "List every transcribed meeting recording posted since a time, across all chats and channels, to find new transcripts"
+    },
+    {
       "name": "teams_get_meeting_recap",
       "description": "Get what a meeting's Recap tab shows — recordings, transcripts, meeting notes, attendance reports and shared files — per occurrence"
     },

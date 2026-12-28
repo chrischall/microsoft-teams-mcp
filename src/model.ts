@@ -90,6 +90,18 @@ export interface FileAttachment {
   openUrl?: string;
   /** The file's own SharePoint URL. The chat-service token cannot download it. */
   url?: string;
+  /**
+   * The picture of an image file Teams itself shows in the chat, full size
+   * (see {@link filePreview}); absent for any other file, or when the message carries none.
+   */
+  preview?: FilePreview;
+}
+
+export interface FilePreview {
+  /** On Teams' image store: the chat-service token reads it. */
+  url: string;
+  width?: number;
+  height?: number;
 }
 
 export interface ImageAttachment {
@@ -463,6 +475,39 @@ function truncate(s: string, max: number): string {
   return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
 }
 
+const IMAGE_FILE_TYPE = /^(?:png|jpe?g|gif|bmp|webp|tiff?|heic|heif)$/i;
+
+/**
+ * An image file's `filePreview`. Verified live 2026-12-28 on six screenshots
+ * SharePoint refused to download: `previewUrl` is `…/views/imgo` on Teams' image
+ * store, an 800-pixel-wide JPEG, while the Teams web app shows the same
+ * object's `imgpsh_fullsize` view — `previewWidth` × `previewHeight` pixels — so
+ * that is the view named here. A link anywhere but the image store is dropped.
+ */
+function filePreview(raw: unknown, name: string, type: string | undefined): FilePreview | undefined {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const dot = name.lastIndexOf('.');
+  if (!IMAGE_FILE_TYPE.test(type ?? (dot > 0 ? name.slice(dot + 1) : ''))) return undefined;
+  const p = raw as { previewUrl?: unknown; previewWidth?: unknown; previewHeight?: unknown };
+  let u: URL;
+  try {
+    u = new URL(String(p.previewUrl));
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== 'https:' || !u.hostname.endsWith(IMAGE_HOST_SUFFIX)) return undefined;
+  const id = IMAGE_OBJECT_PATH.exec(u.pathname)?.[1];
+  if (id === undefined) return undefined;
+  const size = (n: unknown): number | undefined => (typeof n === 'number' && n > 0 ? n : undefined);
+  const width = size(p.previewWidth);
+  const height = size(p.previewHeight);
+  return {
+    url: `${u.origin}/v1/objects/${id}/views/imgpsh_fullsize`,
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+  };
+}
+
 function fileAttachments(raw: unknown): FileAttachment[] {
   let parsed: unknown = raw;
   if (typeof raw === 'string') {
@@ -483,11 +528,13 @@ function fileAttachments(raw: unknown): FileAttachment[] {
     const type = str(o.fileType) ?? str(o.type);
     const openUrl = str(o.openUrl) ?? str(info.shareUrl);
     const url = str(o.objectUrl) ?? str(info.fileUrl);
+    const preview = filePreview(o.filePreview, name, type);
     out.push({
       name,
       ...(type !== undefined ? { type } : {}),
       ...(openUrl !== undefined ? { openUrl } : {}),
       ...(url !== undefined ? { url } : {}),
+      ...(preview !== undefined ? { preview } : {}),
     });
   }
   return out;

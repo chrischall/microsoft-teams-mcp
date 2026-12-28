@@ -671,7 +671,13 @@ Everything is optional — by default the token is captured from your browser.
   every SharePoint host, so the first download may need
   [your Teams tab reloaded](#sharepoint-file-download) to capture it; a
   file your account cannot open, or one that could not be fetched, comes back as
-  metadata and its open link instead of failing. On a local install, a file on
+  metadata and its open link instead of failing. An **image SharePoint refuses
+  you but Teams shows in the chat** comes back as the preview Teams shows of it in the chat, at full
+  size, read from Teams' own image store with the chat-service token: the caption
+  has `content_source: "preview"`, `width`, `height` and `original_unavailable`
+  (why the file was refused), `content_available` stays `false`, and `save` names it
+  `<name> (Teams preview).<ext>`. The original is always tried first, and the preview is used only
+  after a 403; if it cannot be read, `preview_error` says why. On a local install, a file on
   a SharePoint host the browser has not signed in to yet opens its link in a
   browser tab — the default browser, or `TEAMS_BROWSER` — (once per host; the tab is left open, `TEAMS_OPEN_SIGNIN_TAB=false`
   turns it off) and the download is retried. The caption names the
@@ -806,13 +812,34 @@ Everything is optional — by default the token is captured from your browser.
   `teams_export_messages` (a fresh folder under `dest` → `TEAMS_OUTPUT_DIR` →
   `~/Downloads/microsoft-teams-mcp` locally; a zip behind a signed link on a
   hosted install), and returns where. The newest 2,000 messages of the chat are
-  searched for recordings. Teams' copy expires after some weeks (verified: about
+  searched for recordings; an older one is fetched by its `recording_id`. Teams' copy expires after some weeks (verified: about
   four): an expired transcript is an error naming that, never a silent switch
   to another recording.
+- `teams_list_recordings` — every transcribed meeting recording posted since a
+  time, across all chats and channels, oldest first, so a sync finds new
+  transcripts without trying each chat. `since` (required) and `until` (default
+  now) are ISO 8601 times (no zone means UTC); `limit` defaults to 200 (max
+  1,000, oldest kept). Each of `recordings` has `conversation` (its id), `title`,
+  `kind`, `team` (a channel's), `recording_id`, `time`, `recording_title`,
+  `duration` and `play_url`: pass `conversation` and `recording_id` unchanged to
+  `teams_get_transcript`. `time` is when Teams posted the recording, after the
+  meeting ended. One posted before `since` but changed after it is listed too,
+  with `posted_before_since: true` and `changed_time`, since its transcript may
+  be new (or someone only reacted to it). A recording with no transcript yet is
+  left out. To sync, pass a `since` an hour or so before the previous call's
+  `fetched_at` and dedupe on `recording_id`. Nothing is cut silently:
+  `truncated` names the conversations `limit` cut, `incomplete` those with over
+  20,000 messages since then (`read_back_to` says how far the read got), `errors` those
+  whose read failed, `skipped_unreachable` counts those gone or no longer
+  readable, and `hidden_channels_not_read` the hidden channels that
+  `include_hidden: true` would read. Uses only the chat-service token. Read-only.
 - `teams_export_messages` sync fields: `after` (exclusive) / `after_message_id` take the
   previous result's `newest` (`{ time, message_id }`) so a sync never re-exports
   the last message it has; `attachments_unsaved` lists every attachment named but
-  not saved (`conversation`, `message_id`, `ref`, `name`, `reason`); each entry of
+  not saved (`conversation`, `message_id`, `ref`, `name`, `reason`);
+  `attachments_previews` lists each image whose original was refused and that was
+  saved only as its Teams preview (the same fields, with `name` the saved path, plus
+  `bytes`, `width` and `height`); each entry of
   `errors` has the conversation `id` and `title` and `retryable` (false for a
   403/404). `dest` may be inside a git checkout or worktree under your home
   folder, the OS temp folder, or a `TEAMS_EXPORT_DIRS` folder.
@@ -869,7 +896,10 @@ Everything is optional — by default the token is captured from your browser.
   (Markdown transcripts link them); an attachment that cannot be fetched — a
   file your account cannot open, a SharePoint host with no token yet, one too
   large — is listed with `skipped` and the reason instead, and never fails the
-  export (`counts.attachments` / `counts.attachments_skipped`). Never marks
+  export (`counts.attachments` / `counts.attachments_skipped`). An image SharePoint
+  refuses you but Teams shows in the chat is saved as `<name> (Teams preview).<ext>`: its record
+  has `content_source: "preview"` and `preview_path` rather than `path`
+  (`counts.attachments_previews`). Never marks
   anything read.
 - `teams_token_status` — whether the chat-service and Substrate (search /
   directory) tokens are held, where (`memory`, `disk cache`,
