@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.1](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.20.0...v0.20.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** patch glob and minimatch advisories, bump @chrischall/mcp-utils to 3.17.2 ([#203](https://github.com/chrischall/microsoft-teams-mcp/issues/203)) ([985e26c](https://github.com/chrischall/microsoft-teams-mcp/commit/985e26cac3f0a96479404d6bdaef1208a2c82217))
+
 ## [0.20.0](https://github.com/chrischall/microsoft-teams-mcp/compare/v0.19.2...v0.20.0) (2026-12-28)
 
 
