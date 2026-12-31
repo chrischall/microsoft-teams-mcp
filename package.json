@@ -45,15 +45,15 @@
     "typecheck": "tsc -p tsconfig.test.json"
   },
   "dependencies": {
-    "@chrischall/mcp-utils": "^3.17.1",
-    "@fetchproxy/server": "^3.10.0",
+    "@chrischall/mcp-utils": "^3.17.2",
+    "@fetchproxy/server": "^3.10.1",
     "@modelcontextprotocol/server": "^2.4.0",
     "@napi-rs/canvas": "^1.1.1",
     "dotenv": "^18.0.10",
     "exceljs": "^4.4.0",
     "fast-xml-parser": "^5.12.2",
     "fflate": "^0.8.3",
-    "unpdf": "^3.0.0",
+    "unpdf": "^3.1.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -69,7 +69,7 @@
     "fsevents": false
   },
   "overrides": {
-    "glob": "^14.0.6",
+    "glob": "^15.0.14",
     "unzipper": "^0.12.5",
     "uuid": "^11.1.1"
   }
